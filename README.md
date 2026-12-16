@@ -46,9 +46,30 @@ uv run python bench/grounding_eval.py --model mlx-community/Holo-3.1-4B-4bit --w
 
 Two things keep a step short. The fixed start of the prompt (about 1,700 tokens of instructions and tool definitions) is read once at load and reused, which the MLX library's own cache cannot do when a screenshot follows. On Windows and Linux, llama.cpp's cache does the same. And the model's reasoning is capped at a sentence, after which it must act.
 
+## Install
+
+One command sets everything up: it installs [uv](https://docs.astral.sh/uv/) if it is missing, fetches the Python packages, builds or registers the app, and downloads the models (about 5 GB). It never asks for administrator rights and is safe to run again to update.
+
+```sh
+git clone https://github.com/ToxicShot09/skyfall.git && cd skyfall
+./install.sh                                              # macOS and Linux
+powershell -ExecutionPolicy Bypass -File install.ps1      # Windows
+```
+
+Or without cloning first (the repository goes into `~/.skyfall`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ToxicShot09/skyfall/main/install.sh | bash     # macOS and Linux
+irm https://raw.githubusercontent.com/ToxicShot09/skyfall/main/install.ps1 | iex            # Windows
+```
+
+Set `SKYFALL_SKIP_MODELS=1` to leave the model download to the first launch. The sections below say what each system needs and what the installer does there.
+
 ## Run it on a Mac
 
-Requirements: an Apple Silicon Mac with 16 GB or more, macOS 14 or later, Xcode Command Line Tools, and [uv](https://docs.astral.sh/uv/) (`brew install uv`).
+Requirements: an Apple Silicon Mac with 16 GB or more, macOS 14 or later, and Xcode Command Line Tools (the installer offers to install them).
+
+`install.sh` builds `Skyfall.app`, signs it with a local identity it creates in your login keychain, and puts it in `/Applications`. To do the same by hand:
 
 ```sh
 cd engine && uv sync && cd ..
@@ -56,7 +77,7 @@ scripts/make_app.sh
 open dist/Skyfall.app
 ```
 
-The first launch downloads the models (about 3 GB for computer use and 2.5 GB for speech) and asks for two permissions in System Settings, under Privacy & Security: **Screen Recording** and **Accessibility**. Grant both, then quit and reopen Skyfall.
+The first launch asks for two permissions in System Settings, under Privacy & Security: **Screen Recording** and **Accessibility**. Grant both, then quit and reopen Skyfall.
 
 macOS ties those grants to the app's signature, and a plain rebuild changes it. To keep the grants across rebuilds, run `scripts/make_signing_identity.sh` once; it creates a self-signed identity in your login keychain, and `make_app.sh` then signs with it automatically.
 
@@ -64,13 +85,9 @@ Type a task into the Skyfall window and press Return, or hold the right Option k
 
 ## Run it on Windows
 
-Requirements: Windows 10 (version 2004) or later on x64 or ARM64, 16 GB of memory, and [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`). A graphics card with a current driver makes it much faster: llama.cpp uses it through Vulkan, and falls back to the processor without one.
+Requirements: Windows 10 (version 2004) or later on x64 or ARM64, 16 GB of memory, and git (`winget install Git.Git`) if you use the one-line install. A graphics card with a current driver makes it much faster: llama.cpp uses it through Vulkan, and falls back to the processor without one.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
-```
-
-This installs the Python packages and a fixed, checksum-verified build of llama.cpp, and adds **Skyfall** to the Start menu. It needs no administrator rights. The first launch downloads the models (about 4.5 GB).
+`install.ps1` runs `scripts\setup_windows.ps1` and then downloads the models. The setup script installs the Python packages and a fixed, checksum-verified build of llama.cpp, and adds **Skyfall** to the Start menu. It needs no administrator rights.
 
 Type a task and press Enter, or hold the right Ctrl key and speak. **Press Esc twice to stop at any time.**
 
@@ -78,13 +95,9 @@ Windows does not let Skyfall click or type in an app that runs as administrator.
 
 ## Run it on Linux
 
-Requirements: x86-64 with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36), or ARM64 with glibc 2.39 or later (Ubuntu 24.04); 16 GB of memory; and [uv](https://docs.astral.sh/uv/). A graphics card with a Vulkan driver makes it much faster.
+Requirements: x86-64 with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36), or ARM64 with glibc 2.39 or later (Ubuntu 24.04); 16 GB of memory. A graphics card with a Vulkan driver makes it much faster.
 
-```sh
-scripts/setup_linux.sh
-```
-
-If system packages are missing, the script prints the command that installs them and stops. It never uses `sudo` itself. Afterwards **Skyfall** is in your app menu. The first launch downloads the models (about 4.5 GB).
+`install.sh` runs `scripts/setup_linux.sh` and then downloads the models. If system packages are missing, the script prints the command that installs them and stops. It never uses `sudo` itself. Install them and run `install.sh` again. Afterwards **Skyfall** is in your app menu.
 
 What works depends on your session (`echo $XDG_SESSION_TYPE`):
 
