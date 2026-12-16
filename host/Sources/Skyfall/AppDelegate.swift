@@ -46,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let work = DispatchQueue(label: "skyfall.actions")
 
     private var running = false
+    /// Whether the engine asked for the list of on-screen controls with each picture.
+    private var engineWantsControls = false
+    private var pressByName = UserDefaults.standard.bool(forKey: "pressByName")
+    private var pressByNameItem: NSMenuItem?
     private var aborted = false
     private var pendingApproval: Int?
     private var lastEscape = Date.distantPast
@@ -133,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startEngine() async {
         do {
-            let endpoint = try engineProcess.start(model: modelChoice)
+            let endpoint = try engineProcess.start(model: modelChoice, elements: pressByName)
             let client = EngineClient(url: endpoint.url, token: endpoint.token)
             client.onMessage = { [weak self] message in DispatchQueue.main.async { self?.handle(message) } }
             client.onDisconnect = { [weak self] reason in
@@ -187,6 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speak.state = speakReplies ? .on : .off
         speakItem = speak
         menu.addItem(speak)
+        let byName = NSMenuItem(title: "Press Controls by Name (Experimental)", action: #selector(togglePressByName), keyEquivalent: "")
+        byName.target = self
+        byName.state = pressByName ? .on : .off
+        byName.toolTip = "Gives the model a numbered list of the buttons and fields in the front window, read through accessibility, so it can pick one by number instead of aiming at it. Each step takes a little longer."
+        pressByNameItem = byName
+        menu.addItem(byName)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Skyfall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.menu = menu
@@ -228,6 +238,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.setStatus("Switching model…", detail: tight
             ? "This Mac has \(Int(gigabytes.rounded())) GB. The 9B model needs about 12 GB to itself, so expect very slow steps or a stall unless most other apps are closed. Switch back to the 4B from the menu if it hangs."
             : "\(sender.title). A model that is not on this Mac yet is downloaded first, which can take a while.")
+        let old = engine
+        engine = nil
+        old?.close()
+        Task.detached {
+            self.engineProcess.stopAndWait()
+            await self.startEngine()
+            await MainActor.run { self.switchingModel = false }
+        }
+    }
+
+    /// The list changes the model's instructions, which are read once at load, so the engine restarts.
+    @objc private func togglePressByName() {
+        guard !switchingModel else { return }
+        guard !running else {
+            hud.reveal()
+            hud.setStatus("Stop the current task first", detail: "Then choose it again.")
+            return
+        }
+        pressByName.toggle()
+        UserDefaults.standard.set(pressByName, forKey: "pressByName")
+        pressByNameItem?.state = pressByName ? .on : .off
+        switchingModel = true
+        voiceReady = false
+        hud.setListening(handsFree, available: false)
+        hud.reveal()
+        hud.setActivity(.thinking)
+        hud.setStatus("Restarting…", detail: pressByName ? "Pressing controls by name is on." : "Pressing controls by name is off.")
         let old = engine
         engine = nil
         old?.close()
@@ -483,6 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "ready":
             hud.setMode(.idle)
             voiceReady = m["voice"] as? Bool ?? false
+            engineWantsControls = m["elements"] as? Bool ?? false
             hud.setListening(handsFree, available: voiceReady)
             hud.setStatus("Ready", detail: idleHint)
             // Come back the way the user left it.
@@ -494,7 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 do {
                     let frame = try await self.screen.settledFrame()
                     let app = await MainActor.run { NSWorkspace.shared.frontmostApplication?.localizedName }
-                    self.engine?.sendFrame(id: id, jpeg: frame.jpeg, frontmostApp: app)
+                    // Listed straight after the picture is taken, so the two describe the same screen.
+                    let controls = self.engineWantsControls && self.actuator.useAccessibility ? AX.controls(on: self.actuator.screenBounds) : []
+                    self.engine?.sendFrame(id: id, jpeg: frame.jpeg, frontmostApp: app, elements: controls)
                 } catch {
                     await MainActor.run { self.hud.setStatus("Screen capture failed", detail: error.localizedDescription) }
                     self.engine?.send(["type": "abort"])

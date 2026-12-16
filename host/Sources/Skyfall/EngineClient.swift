@@ -50,9 +50,11 @@ final class EngineClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     /// Send a frame: the header first, then the JPEG. Sends on one task are delivered in order.
-    func sendFrame(id: Int, jpeg: Data, frontmostApp: String?) {
+    /// `elements`: the controls on screen, when the engine asked for them (see `AX.controls`).
+    func sendFrame(id: Int, jpeg: Data, frontmostApp: String?, elements: [[String: Any]] = []) {
         var header: [String: Any] = ["type": "frame", "id": id]
         if let frontmostApp { header["frontmost_app"] = frontmostApp }
+        if !elements.isEmpty { header["elements"] = elements }
         send(header)
         task?.send(.data(jpeg)) { _ in }
     }

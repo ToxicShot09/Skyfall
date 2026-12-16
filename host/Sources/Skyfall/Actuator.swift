@@ -150,6 +150,9 @@ final class Actuator {
     /// Where a fraction of the frame lands on screen. Used to look up what is there before acting.
     func screenPoint(x: Double, y: Double) -> CGPoint { Actuator.point(x: x, y: y, in: bounds) }
 
+    /// The display that fractions are measured against (global coordinates, top-left origin).
+    var screenBounds: CGRect { bounds }
+
     /// Try to do a plain left click through accessibility. Returns what was done, or nil to use the mouse.
     private func pressWithoutPointer(at p: CGPoint, right: Bool, count: Int, wantsText: Bool) -> String? {
         guard useAccessibility, !right, count == 1, let target = AX.target(at: p) else { return nil }

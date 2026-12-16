@@ -150,6 +150,78 @@ enum AX {
         )
     }
 
+    /// The controls in the frontmost app's window: what can be pressed or typed into, each with
+    /// its kind, name, state and place. The engine numbers them so the model can say "press 12"
+    /// instead of aiming at a picture of a button.
+    ///
+    /// Places are fractions of `screen` (global coordinates, top-left origin). The walk stops at
+    /// `limit` controls or after `seconds`, whichever comes first: a web page can hold thousands
+    /// of nodes, and each one is a round trip to the other app.
+    static func controls(on screen: CGRect, limit: Int = 80, seconds: Double = 0.3) -> [[String: Any]] {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { return [] }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.25)
+        func element(_ from: AXUIElement, _ attribute: String) -> AXUIElement? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(from, attribute as CFString, &value) == .success,
+                  let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        func children(_ of: AXUIElement) -> [AXUIElement] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(of, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+            return (value as? [AXUIElement]) ?? []
+        }
+        guard let window = element(root, kAXFocusedWindowAttribute as String) ?? element(root, kAXMainWindowAttribute as String) else { return [] }
+        let visible = (rect(of: window) ?? screen).intersection(screen)
+
+        let deadline = Date().addingTimeInterval(seconds)
+        var found: [[String: Any]] = []
+        var queue = [window]
+        var visited = 0
+        while !queue.isEmpty, found.count < limit, visited < 3000, Date() < deadline {
+            let node = queue.removeFirst()
+            visited += 1
+            let role = string(node, kAXRoleAttribute as String) ?? ""
+            let isField = textRoles.contains(role)
+            if pressRoles.contains(role) || isField {
+                let secure = (string(node, kAXSubroleAttribute as String) ?? "") == "AXSecureTextField"
+                let name = label(of: node, secure: secure)
+                if let frame = rect(of: node), frame.width > 3, frame.height > 3, visible.contains(CGPoint(x: frame.midX, y: frame.midY)),
+                   isField || !name.isEmpty {
+                    var entry: [String: Any] = [
+                        "role": plainRole(role, secure: secure), "label": String(name.prefix(40)),
+                        "x": (frame.minX - screen.minX) / screen.width, "y": (frame.minY - screen.minY) / screen.height,
+                        "w": frame.width / screen.width, "h": frame.height / screen.height,
+                    ]
+                    if role == "AXCheckBox" || role == "AXRadioButton" {
+                        var value: CFTypeRef?
+                        if AXUIElementCopyAttributeValue(node, kAXValueAttribute as CFString, &value) == .success, let on = (value as? NSNumber)?.boolValue {
+                            entry["state"] = role == "AXRadioButton" ? (on ? "selected" : "") : (on ? "on" : "off")
+                        }
+                    }
+                    found.append(entry)
+                }
+                if !isField, role != "AXPopUpButton", role != "AXMenuButton" { continue }  // nothing pressable inside a button
+                if isField { continue }
+            }
+            if role == "AXMenuBar" { continue }
+            queue.append(contentsOf: children(node))
+        }
+        return found
+    }
+
+    /// A node's place on screen, whatever its size.
+    private static func rect(of element: AXUIElement) -> CGRect? {
+        var position: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+              let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: origin, size: extent)
+    }
+
     /// What has keyboard focus right now, as far as accessibility can tell.
     struct Focus {
         let element: AXUIElement

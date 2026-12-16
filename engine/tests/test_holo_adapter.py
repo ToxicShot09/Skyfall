@@ -209,3 +209,46 @@ def test_note_call_becomes_a_note_action_and_must_have_text():
     assert note.describe() == "Note on Dark mode switch: Turns on dark mode."
     with pytest.raises(ActionError):
         to_action("note", {"element": "x", "x": "1", "y": "1", "text": "  "})
+
+
+def test_controls_are_listed_by_number_and_a_number_becomes_a_click_on_that_control():
+    import pytest
+
+    from skyfall_engine import elements
+    from skyfall_engine.actions import ActionError
+    from skyfall_engine.adapters.holo import ELEMENT_TOOLS, TOOLS
+    from skyfall_engine.policy import HoloPolicy
+
+    wire = [
+        {"role": "button", "label": "Save", "x": 0.8, "y": 0.5, "w": 0.1, "h": 0.04},
+        {"role": "text field", "label": "Name", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.04},
+        {"role": "button", "label": "Save", "x": 0.8, "y": 0.5, "w": 0.1, "h": 0.04},  # reported twice
+        {"role": "button", "label": "Off screen", "x": 1.2, "y": 0.5, "w": 0.1, "h": 0.04},
+        {"role": "button", "x": "wide"},  # malformed
+        "nonsense",
+    ]
+    found = elements.from_wire(wire)
+    assert [e.name for e in found] == ['text field "Name"', 'button "Save"']  # reading order, without the bad ones
+    assert elements.listing(found) == 'Controls on this screen, by number:\n#1 text field "Name" at (250, 220)\n#2 button "Save" at (850, 520)\n'
+    assert elements.from_wire(None) == [] and elements.listing([]) == ""
+    toggle = elements.from_wire([{"role": "checkbox", "label": "Dark mode", "x": 0.5, "y": 0.5, "w": 0.1, "h": 0.1, "state": "on"}])
+    assert elements.listing(toggle).splitlines()[1] == '#1 checkbox "Dark mode" (on) at (550, 550)'
+    assert len(elements.from_wire([{"role": "button", "label": str(i), "x": 0.5, "y": i / 200, "w": 0.01, "h": 0.004} for i in range(150)])) == elements.MAX_ELEMENTS
+
+    on = HoloPolicy("x", use_elements=True)
+    assert on.tools == TOOLS + ELEMENT_TOOLS and "numbered list" in on.system_prompt
+    on.set_elements(found)
+    call = lambda name, **args: [(name, args, holo.to_action(name, {k: str(v) for k, v in args.items()}))]  # noqa: E731
+    press = on._resolve(call("press", number=2))[0][2]
+    assert (press.kind, round(press.x, 3), round(press.y, 3), press.element, press.extra) == ("click", 0.85, 0.52, 'button "Save"', {})
+    typed = on._resolve(call("type_in", number="#1", content="Robin", press_enter="true"))[0][2]
+    assert (typed.text, typed.press_enter, round(typed.x, 3), typed.element) == ("Robin", True, 0.25, 'text field "Name"')
+    with pytest.raises(ActionError, match="no control #9"):
+        on._resolve(call("press", number=9))
+    with pytest.raises(ActionError):
+        holo.to_action("press", {"number": "the save button"})
+
+    # Off by default: the same tools and prompt as before, and a list from the host is ignored.
+    off = HoloPolicy("x")
+    off.set_elements(found)
+    assert off.tools == TOOLS and off.system_prompt == holo.SYSTEM_PROMPT and off._elements == []

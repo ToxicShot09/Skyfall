@@ -224,7 +224,7 @@ class LlamaPolicy(HoloPolicy):
 
     def _render(self, messages: list[dict], add_generation_prompt: bool) -> str:
         return self._template.render(
-            messages=messages, tools=holo.TOOLS, add_generation_prompt=add_generation_prompt, enable_thinking=self.thinking
+            messages=messages, tools=self.tools, add_generation_prompt=add_generation_prompt, enable_thinking=self.thinking
         )
 
     def render_prompt(self) -> str:
@@ -232,7 +232,7 @@ class LlamaPolicy(HoloPolicy):
 
     def _read_head(self) -> None:
         """Have the server read the fixed start of every prompt once. Later prompts continue from it."""
-        probe = [{"role": "system", "content": holo.SYSTEM_PROMPT}, {"role": "user", "content": "x"}]
+        probe = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": "x"}]
         head = self._render(probe, add_generation_prompt=False).rsplit("<|im_start|>user\n", 1)[0]
         for _ in self._server.complete({"prompt": {"prompt_string": head}, "n_predict": 1, "cache_prompt": True, "id_slot": 0}):
             pass

@@ -228,6 +228,27 @@ def build_system_prompt(os: platforms.OSProfile) -> str:
 TOOLS = build_tools(platforms.CURRENT)
 SYSTEM_PROMPT = build_system_prompt(platforms.CURRENT)
 
+# Offered only when the host lists the controls on screen (see elements.py).
+_NUMBER = {"type": "integer", "description": "The control's number in the list for this screen"}
+ELEMENT_TOOLS = [
+    _tool("press", "Press a control from the numbered list: a button, link, tab, checkbox or menu item", {"number": _NUMBER}, ["number"]),
+    _tool(
+        "type_in",
+        "Type into a text field from the numbered list. A one-line field's earlier text is replaced",
+        {
+            "number": _NUMBER,
+            "content": {"type": "string", "description": "Content to write"},
+            "press_enter": {"type": "boolean", "description": "Whether to press Enter after typing"},
+        },
+        ["number", "content"],
+    ),
+]
+ELEMENT_PROMPT = (
+    " Each screenshot comes with a numbered list of the controls on it. When the control you want is in the list, "
+    "use press or type_in with its number instead of coordinates: it cannot miss. "
+    "The numbers change with every screenshot. For anything not in the list, use coordinates as usual."
+)
+
 # What a reply starts with when it goes straight to a tool call.
 CALL_OPEN = "<tool_call>\n<function="
 
@@ -354,6 +375,20 @@ def to_action(name: str, args: dict[str, str]) -> Action:
             return Action("wait", seconds=seconds)
         case "point":
             return Action("point", x=_coord(args, "x"), y=_coord(args, "y"), element=element, text=(args.get("label") or "")[:80] or None)
+        case "press" | "type_in":
+            try:
+                number = int(float(str(args.get("number", "")).strip().lstrip("#")))
+            except ValueError:
+                raise ActionError(f"{name} needs a number from the list, got {args.get('number')!r}") from None
+            if name == "type_in" and "content" not in args:
+                raise ActionError("type_in needs content")
+            # Where the control is gets filled in by the policy, which holds this screen's list.
+            return Action(
+                "click",
+                text=args.get("content") if name == "type_in" else None,
+                press_enter=name == "type_in" and args.get("press_enter", "").lower() == "true",
+                extra={"number": number},
+            )
         case "note":
             text = " ".join((args.get("text") or args.get("label") or "").split())
             if not text:

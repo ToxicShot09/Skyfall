@@ -27,6 +27,7 @@ from typing import Callable
 from PIL import Image
 from playwright.async_api import Page, async_playwright
 
+from skyfall_engine import elements
 from skyfall_engine.actions import Action
 from skyfall_engine.loop import Observation, run_task
 from skyfall_engine.metrics import MetricsLog
@@ -49,11 +50,35 @@ def _combo(keys: str) -> str:
     return "+".join(_KEYS.get(k.strip().lower(), k.strip()) for k in keys.split("+") if k.strip())
 
 
+# The page's controls as a desktop's accessibility service would report them: what can be
+# pressed or typed into, with its kind, name and place, and only what is in view.
+_CONTROLS_JS = """() => {
+    const W = innerWidth, H = innerHeight, out = [];
+    const pick = 'button, a, input, textarea, [data-l], [data-d], [data-s], [data-t], [data-p], [data-th]';
+    for (const e of document.querySelectorAll(pick)) {
+        const r = e.getBoundingClientRect();
+        if (r.width < 3 || r.height < 3 || r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const top = document.elementFromPoint(cx, cy);
+        if (!top || !(e === top || e.contains(top))) continue;  // hidden behind a dialog
+        const field = e.tagName === 'INPUT' || e.tagName === 'TEXTAREA';
+        const role = field ? 'text field' : e.classList.contains('toggle') ? 'checkbox' : e.classList.contains('tab') ? 'tab' : 'button';
+        const lit = e.classList.contains('on') || e.getAttribute('aria-pressed') === 'true';
+        const state = role === 'checkbox' ? (lit ? 'on' : 'off') : lit ? 'selected' : '';
+        const label = field ? (e.value || e.placeholder || (e.id && document.querySelector(`label[for=${e.id}]`)?.textContent) || '')
+                            : (e.getAttribute('aria-label') || e.innerText.split('\\n')[0]);
+        out.push({role, label: (label || '').trim(), x: r.left / W, y: r.top / H, w: r.width / W, h: r.height / H, state});
+    }
+    return out;
+}"""
+
+
 class BenchHost:
     """The loop's host, backed by a browser page instead of the Mac's screen."""
 
-    def __init__(self, page: Page):
+    def __init__(self, page: Page, list_controls: bool = False):
         self.page = page
+        self.list_controls = list_controls
         self.approvals = 0
 
     async def _type(self, text: str) -> str:
@@ -77,7 +102,8 @@ class BenchHost:
 
     async def observe(self) -> Observation:
         png = await self.page.screenshot(type="png")
-        return Observation(Image.open(io.BytesIO(png)).convert("RGB"), "Safari")
+        controls = elements.from_wire(await self.page.evaluate(_CONTROLS_JS)) if self.list_controls else []
+        return Observation(Image.open(io.BytesIO(png)).convert("RGB"), "Safari", controls)
 
     async def settle(self) -> None:
         await self.page.wait_for_timeout(150)
@@ -184,8 +210,27 @@ TASKS = [
 ]
 
 
-async def run(model: str, out: Path | None, only: list[str], max_steps: int) -> dict:
-    policy = make_policy(model)
+# Small icon-only buttons with no visible names: the case where reading a control's name from
+# the system should beat aiming at a picture. Run with --set dense.
+_PLAIN = {"on": [], "align": "left", "indent": 0, "inserted": [], "other": []}
+DENSE = [
+    Task("bold_centre", "editor", "Make the text bold and centre it.",
+         lambda s, a: s == _PLAIN | {"on": ["Bold"], "align": "centre"}),
+    Task("insert_table", "editor", "Insert a table into the document.",
+         lambda s, a: s == _PLAIN | {"inserted": ["table"]}),
+    Task("list_indent", "editor", "Turn on the numbered list and increase the indent once.",
+         lambda s, a: s == _PLAIN | {"on": ["Numbered list"], "indent": 1}),
+    Task("strike_quote", "editor", "Strike through the text and make it a quote.",
+         lambda s, a: sorted(s["on"]) == ["Quote", "Strikethrough"] and s | {"on": []} == _PLAIN),
+    Task("highlight_right", "editor", "Highlight the text and align it to the right.",
+         lambda s, a: s == _PLAIN | {"on": ["Highlight"], "align": "right"}),
+    Task("divider_link", "editor", "Insert a divider, then insert a link.",
+         lambda s, a: s == _PLAIN | {"inserted": ["divider", "link"]}),
+]
+
+
+async def run(model: str, out: Path | None, only: list[str], max_steps: int, list_controls: bool = False, tasks: list | None = None) -> dict:
+    policy = make_policy(model, use_elements=True) if list_controls else make_policy(model)
     executor = ThreadPoolExecutor(max_workers=1)  # the model must stay on one thread
     loop = asyncio.get_running_loop()
 
@@ -199,12 +244,12 @@ async def run(model: str, out: Path | None, only: list[str], max_steps: int) -> 
     rows = []
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
-        for task in TASKS:
+        for task in tasks or TASKS:
             if only and task.name not in only:
                 continue
             page = await browser.new_page(viewport={"width": WIDTH, "height": HEIGHT})
             await page.goto(f"{FIXTURE.as_uri()}#{task.app}")
-            host, metrics = BenchHost(page), MetricsLog(None)
+            host, metrics = BenchHost(page, list_controls), MetricsLog(None)
             start = time.perf_counter()
             try:
                 result = await run_task(
@@ -226,6 +271,7 @@ async def run(model: str, out: Path | None, only: list[str], max_steps: int) -> 
                 "task": task.name, "passed": passed, "outcome": outcome, "steps": steps, "seconds": round(seconds, 1),
                 "approvals": host.approvals, "answer": answer, "did": did, "state": state,
                 "checks": sum(1 for r in metrics.records if "check" in r),
+                "calls": [c for r in metrics.records for c in r.get("calls", [])],
                 "said": [r["said"] for r in metrics.records if r.get("said")],
                 "errors": [r["error"] for r in metrics.records if "error" in r],
             }
@@ -238,6 +284,9 @@ async def run(model: str, out: Path | None, only: list[str], max_steps: int) -> 
     step_s = [r["seconds"] / r["steps"] for r in rows if r["steps"]]
     summary = {
         "model": model,
+        "elements": list_controls,
+        "pressed_by_number": sum(1 for r in rows for c in r["calls"] if c in ("press", "type_in")),
+        "aimed_by_coordinates": sum(1 for r in rows for c in r["calls"] if c in ("click", "click_and_write", "double_click", "right_click")),
         "tasks": len(rows),
         "passed": sum(r["passed"] for r in rows),
         "said_done_but_wrong": sum(1 for r in rows if r["outcome"] == "done" and not r["passed"]),
@@ -267,5 +316,7 @@ if __name__ == "__main__":
     ap.add_argument("--out", type=Path)
     ap.add_argument("--only", nargs="*", default=[], help="task names to run")
     ap.add_argument("--max-steps", type=int, default=15)
+    ap.add_argument("--set", choices=["core", "dense", "all"], default="core", help="which tasks: the twelve everyday ones, the icon-only toolbar ones, or both")
+    ap.add_argument("--elements", action="store_true", help="give the model a numbered list of the page's controls")
     args = ap.parse_args()
-    asyncio.run(run(args.model, args.out, args.only, args.max_steps))
+    asyncio.run(run(args.model, args.out, args.only, args.max_steps, args.elements, {"core": TASKS, "dense": DENSE, "all": TASKS + DENSE}[args.set]))

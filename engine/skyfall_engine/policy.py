@@ -9,11 +9,12 @@ without model weights.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Protocol
 
 from PIL import Image
 
+from skyfall_engine import elements as elements_mod
 from skyfall_engine import platforms
 from skyfall_engine.actions import Action, ActionError
 from skyfall_engine.adapters import holo
@@ -29,6 +30,7 @@ class StepOutput:
     first_token_s: float = 0.0
     decode_s: float = 0.0
     notes: list[str] = field(default_factory=list)  # facts the model saved this step
+    calls: list[str] = field(default_factory=list)  # the tools the model used, by name
 
     @property
     def action(self) -> Action:
@@ -157,6 +159,7 @@ class HoloPolicy:
         keep_steps: int = 8,
         cache_head: bool = True,
         reason_tokens: int = 24,
+        use_elements: bool = False,
     ):
         self.name = model_id
         self.model_id = model_id
@@ -173,6 +176,10 @@ class HoloPolicy:
         self.keep_steps = keep_steps
         self.cache_head = cache_head
         self.reason_tokens = 0 if thinking else reason_tokens
+        # Offer the model the host's numbered list of controls (see elements.py). Off unless
+        # asked for: the list adds several hundred tokens to every step.
+        self.use_elements = use_elements
+        self._elements: list[elements_mod.Element] = []
         self._model = self._processor = None
         self._messages: list[dict] = []
         self._images: list[Image.Image] = []
@@ -204,6 +211,31 @@ class HoloPolicy:
                 print(f"head cache disabled: {type(e).__name__}: {e}", flush=True)
                 self._head_ids = self._head_cache = None
 
+    @property
+    def tools(self) -> list[dict]:
+        return holo.TOOLS + holo.ELEMENT_TOOLS if self.use_elements else holo.TOOLS
+
+    @property
+    def system_prompt(self) -> str:
+        return holo.SYSTEM_PROMPT + (holo.ELEMENT_PROMPT if self.use_elements else "")
+
+    def set_elements(self, found: list) -> None:
+        """The controls on the screen about to be shown, numbered for this step only."""
+        self._elements = list(found) if self.use_elements else []
+
+    def _resolve(self, batch):
+        """Turn "control 12" into a click on that control's centre."""
+        resolved = []
+        for name, args, action in batch:
+            if "number" in action.extra:
+                target = elements_mod.pick(self._elements, action.extra["number"])
+                if target is None:
+                    raise ActionError(f"there is no control #{action.extra['number']} on this screen; the list has {len(self._elements)}")
+                x, y = target.centre
+                action = replace(action, x=x, y=y, element=target.name, extra={})
+            resolved.append((name, args, action))
+        return resolved
+
     def _prepare(self, text: str, images: list | None):
         from mlx_vlm.utils import prepare_inputs
 
@@ -219,9 +251,9 @@ class HoloPolicy:
         import mlx.core as mx
         from mlx_vlm.models import cache as cache_mod
 
-        probe = [{"role": "system", "content": holo.SYSTEM_PROMPT}, {"role": "user", "content": "x"}]
+        probe = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": "x"}]
         text = self._processor.apply_chat_template(
-            probe, tools=holo.TOOLS, add_generation_prompt=False, tokenize=False, enable_thinking=self.thinking
+            probe, tools=self.tools, add_generation_prompt=False, tokenize=False, enable_thinking=self.thinking
         )
         # Everything up to where the task message begins is the same for every task.
         head_text = text.rsplit("<|im_start|>user\n", 1)[0]
@@ -235,7 +267,7 @@ class HoloPolicy:
 
     def reset(self, task: str) -> None:
         self._messages = [
-            {"role": "system", "content": holo.SYSTEM_PROMPT},
+            {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": task},
         ]
         self._images = []
@@ -252,7 +284,7 @@ class HoloPolicy:
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": self._notes_text() + OBS_OPEN},
+                    {"type": "text", "text": self._notes_text() + elements_mod.listing(self._elements) + OBS_OPEN},
                     {"type": "image"},
                     {"type": "text", "text": OBS_CLOSE},
                 ],
@@ -316,7 +348,7 @@ class HoloPolicy:
     def render_prompt(self) -> str:
         return self._processor.apply_chat_template(
             self._messages,
-            tools=holo.TOOLS,
+            tools=self.tools,
             add_generation_prompt=True,
             tokenize=False,
             enable_thinking=self.thinking,
@@ -352,7 +384,7 @@ class HoloPolicy:
             if on_action is not None and text.count(CALL_CLOSE) > closed:
                 closed = text.count(CALL_CLOSE)
                 try:
-                    so_far = holo.parse_batch(text[: text.rindex(CALL_CLOSE) + len(CALL_CLOSE)])
+                    so_far = self._resolve(holo.parse_batch(text[: text.rindex(CALL_CLOSE) + len(CALL_CLOSE)]))
                 except ActionError:
                     break  # the final parse below reports it
                 for _, _, action in so_far[handed_over:]:
@@ -367,7 +399,7 @@ class HoloPolicy:
         total = time.perf_counter() - t0
 
         try:
-            batch = holo.parse_batch(text)
+            batch = self._resolve(holo.parse_batch(text))
         except ActionError:
             # Keep history well-formed so the next step can recover.
             self._messages.append({"role": "assistant", "content": holo.strip_thinking(text)[:300]})
@@ -385,6 +417,7 @@ class HoloPolicy:
             actions=[action for _, _, action in batch],
             raw=text,
             notes=notes,
+            calls=[name for name, _, _ in batch],
             prompt_tokens=(last.prompt_tokens if last else 0) + cached,
             cached_tokens=cached,
             gen_tokens=last.generation_tokens if last else 0,

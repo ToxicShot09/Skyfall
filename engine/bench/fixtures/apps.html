@@ -64,6 +64,12 @@
   .steps { display: flex; gap: 8px; margin-bottom: 18px; }
   .steps div { flex: 1; height: 5px; border-radius: 3px; background: #d9d9de; }
   .steps div.on { background: #0a84ff; }
+  .toolbar { display: flex; align-items: center; gap: 2px; }
+  .tool { width: 26px; height: 26px; padding: 4px; border: 0; border-radius: 5px; background: none; }
+  .tool svg { width: 18px; height: 18px; fill: none; stroke: #3a3a3c; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  .tool.on { background: #d6e8ff; }
+  .tool.on svg { stroke: #0a64d6; }
+  .sep { width: 1px; height: 18px; background: #d9d9de; margin: 0 5px; }
   .swatches { display: flex; gap: 14px; }
   .swatch { width: 120px; padding: 12px; border: 2px solid #d9d9de; border-radius: 12px; cursor: pointer; text-align: center; background: #fff; }
   .swatch.on { border-color: #1d1d1f; }
@@ -287,6 +293,32 @@ apps.wizard = () => {
       S.step += 1; render();
     };
     if ($("finish")) $("finish").onclick = () => { S.done = true; render(); };
+  };
+};
+
+// ---------------------------------------------------------------- editor (dense, icon-only toolbar)
+apps.editor = () => {
+  const ICONS = {"Bold": "M4 3h5a3 3 0 0 1 0 6H4zM4 9h6a3 3 0 0 1 0 6H4z", "Italic": "M7 3h6M4 15h6M10 3L7 15", "Underline": "M5 3v6a4 4 0 0 0 8 0V3M4 16h10", "Strikethrough": "M3 9h12M6 5a3 2 0 0 1 6 0M6 13a3 2 0 0 0 6 0", "Highlight": "M4 13l7-9 3 2-7 9H4zM3 16h12", "Clear formatting": "M4 4h10M9 4v10M12 12l4 4M16 12l-4 4", "Align left": "M3 4h12M3 8h7M3 12h12M3 16h7", "Align centre": "M3 4h12M6 8h6M3 12h12M6 16h6", "Align right": "M3 4h12M8 8h7M3 12h12M8 16h7", "Justify": "M3 4h12M3 8h12M3 12h12M3 16h12", "Bulleted list": "M7 5h8M7 9h8M7 13h8M3.5 5h.5M3.5 9h.5M3.5 13h.5", "Numbered list": "M8 5h7M8 9h7M8 13h7M3 4l1-1v4M3 11h2l-2 3h2", "Decrease indent": "M3 4h12M9 8h6M9 12h6M3 16h12M6 8l-3 2 3 2", "Increase indent": "M3 4h12M9 8h6M9 12h6M3 16h12M3 8l3 2-3 2", "Quote": "M4 6h3v3H4zM4 9c0 3 1 4 3 4M10 6h3v3h-3zM10 9c0 3 1 4 3 4", "Code block": "M6 5L2 9l4 4M12 5l4 4-4 4", "Insert link": "M7 11l4-4M6 8L4 10a2.8 2.8 0 0 0 4 4l2-2M12 10l2-2a2.8 2.8 0 0 0-4-4L8 6", "Insert image": "M2 4h14v10H2zM2 12l4-4 3 3 2-2 5 4M12 7h.5", "Insert table": "M2 4h14v10H2zM2 8h14M2 11h14M7 4v10M11 4v10", "Insert divider": "M2 9h14M5 5h8M5 13h8", "Undo": "M6 5L3 8l3 3M3 8h7a4 4 0 0 1 0 8H8", "Redo": "M12 5l3 3-3 3M15 8H8a4 4 0 0 0 0 8h2", "Find": "M8 8m-5 0a5 5 0 1 0 10 0a5 5 0 1 0-10 0M12 12l4 4", "Print": "M5 7V3h8v4M3 7h12v6H3zM5 11h8v4H5z"};
+  const TOGGLES = ["Bold", "Italic", "Underline", "Strikethrough", "Highlight", "Bulleted list", "Numbered list", "Quote", "Code block"];
+  Object.assign(S, { on: [], align: "left", indent: 0, inserted: [], other: [] });
+  render = () => {
+    const names = Object.keys(ICONS);
+    const active = (n) => S.on.includes(n) || (n.startsWith("Align") && n.slice(6) === S.align) || (n === "Justify" && S.align === "justify");
+    show("Notes", "Untitled document", `
+      <div class="card" style="padding:6px 8px"><div class="toolbar">${names.map((n, i) => `${[6, 10, 14, 16, 20].includes(i) ? '<i class="sep"></i>' : ""}<button class="tool ${active(n) ? "on" : ""}" data-n="${n}" aria-label="${n}" aria-pressed="${active(n)}"><svg viewBox="0 0 18 18"><path d="${ICONS[n]}"/></svg></button>`).join("")}</div></div>
+      <div class="card" style="min-height:380px"><p style="font-weight:${S.on.includes("Bold") ? 700 : 400};font-style:${S.on.includes("Italic") ? "italic" : "normal"};text-decoration:${[S.on.includes("Underline") ? "underline" : "", S.on.includes("Strikethrough") ? "line-through" : ""].join(" ") || "none"};text-align:${S.align};margin-left:${S.indent * 40}px;${S.on.includes("Highlight") ? "background:#fff3a3;" : ""}${S.on.includes("Quote") ? "border-left:4px solid #c7c7cc;padding-left:12px;" : ""}">The quarterly review is on Thursday at ten. Please bring the figures for the northern region.</p>
+      ${S.inserted.map((x) => `<div class="muted" style="border:1px dashed #c7c7cc;padding:10px;margin-top:10px">[${x}]</div>`).join("")}</div>`);
+    document.querySelectorAll("[data-n]").forEach((b) => b.onclick = () => {
+      const n = b.dataset.n;
+      if (TOGGLES.includes(n)) S.on = S.on.includes(n) ? S.on.filter((x) => x !== n) : [...S.on, n];
+      else if (n.startsWith("Align")) S.align = n.slice(6);
+      else if (n === "Justify") S.align = "justify";
+      else if (n === "Increase indent") S.indent += 1;
+      else if (n === "Decrease indent") S.indent = Math.max(0, S.indent - 1);
+      else if (n.startsWith("Insert")) S.inserted.push(n.slice(7));
+      else S.other.push(n);
+      render();
+    });
   };
 };
 

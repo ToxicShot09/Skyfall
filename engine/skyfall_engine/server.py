@@ -7,7 +7,7 @@ followed by one binary message holding the JPEG bytes.
 Host -> engine
     hello     {token}
     task      {text, mode, frontmost_app}  mode: auto|confirm|guide (see loop.run_task)
-    frame     {id, frontmost_app}        then binary JPEG
+    frame     {id, frontmost_app, elements?}  then binary JPEG; elements: [{role, label, x, y, w, h}] (see elements.py)
     result    {id, ok, message}
     settled   {id}
     element   {id, role, label}           what is under a point, in reply to `inspect`
@@ -20,7 +20,7 @@ Host -> engine
     abort     {}
 
 Engine -> host
-    ready             {model, voice}
+    ready             {model, voice, elements}  elements: send the list of on-screen controls with each frame
     heard             {text, handled}      handled: stop|guidance|none (none: nothing was running)
     heard             {text, partial}      live transcript of speech still in progress
     observe           {id}
@@ -53,7 +53,7 @@ from websockets.exceptions import ConnectionClosed
 
 import time
 
-from skyfall_engine import asr, instant, safety
+from skyfall_engine import asr, elements, instant, safety
 from skyfall_engine.actions import Action
 from skyfall_engine.loop import Observation, run_task
 from skyfall_engine.metrics import MetricsLog, summarise
@@ -140,7 +140,7 @@ class Session:
         self._spoke_during_step = False
         header, jpeg = await self._request("observe", HOST_REPLY_TIMEOUT_S)
         frame = Image.open(io.BytesIO(jpeg)).convert("RGB")
-        return Observation(frame, header.get("frontmost_app"))
+        return Observation(frame, header.get("frontmost_app"), elements.from_wire(header.get("elements")))
 
     async def settle(self) -> None:
         """Wait until the host reports the screen has stopped changing."""
@@ -421,7 +421,7 @@ async def serve_forever(
                 await voice_loaded
             if not voice["ok"]:
                 session.transcriber = None
-            await session.send("ready", model=policy.name, voice=voice["ok"])
+            await session.send("ready", model=policy.name, voice=voice["ok"], elements=bool(getattr(policy, "use_elements", False)))
             try:
                 async for message in ws:
                     await session.handle(message)
@@ -448,6 +448,10 @@ def main() -> None:
     ap.add_argument("--model", default=os.environ.get("SKYFALL_MODEL") or default_model(), help="MLX model id, a GGUF repo such as owner/name-GGUF:Q4_K_M, or 'mock'")
     ap.add_argument("--thinking", action="store_true", help="let the model reason before each action (slower)")
     ap.add_argument("--keep-images", type=int, default=1, help="screenshots kept in context")
+    ap.add_argument(
+        "--elements", action="store_true", default=os.environ.get("SKYFALL_ELEMENTS") == "1",
+        help="give the model the host's numbered list of on-screen controls, to press by number",
+    )
     ap.add_argument("--voice-model", default=os.environ.get("SKYFALL_VOICE_MODEL", asr.DEFAULT_MODEL), help="speech-to-text model; '' to disable voice")
     ap.add_argument("--metrics-dir", default="runs", help="folder for steps.jsonl; '' to disable")
     ap.add_argument("--exit-with-parent", action="store_true", help="stop when standard input closes")
@@ -456,7 +460,7 @@ def main() -> None:
     token = os.environ.get("SKYFALL_TOKEN", "")
     if len(token) < 16:
         sys.exit("SKYFALL_TOKEN must be set to a random string of at least 16 characters")
-    kwargs = {} if args.model == "mock" else {"thinking": args.thinking, "keep_images": args.keep_images}
+    kwargs = {} if args.model == "mock" else {"thinking": args.thinking, "keep_images": args.keep_images, "use_elements": args.elements}
     try:
         asyncio.run(serve_forever(args.port, token, args.model, Path(args.metrics_dir) if args.metrics_dir else None, kwargs, None if args.model == "mock" else (args.voice_model or None), args.exit_with_parent))
     except KeyboardInterrupt:

@@ -26,7 +26,8 @@ final class EngineProcess {
         .appendingPathComponent("Logs/Skyfall/engine.log")
 
     /// `model`: an MLX model id chosen in the app. Without one, SKYFALL_MODEL or the engine's default is used.
-    func start(model: String? = nil) throws -> Endpoint {
+    /// `elements`: have the model press controls by their number in a list (see `AX.controls`).
+    func start(model: String? = nil, elements: Bool = false) throws -> Endpoint {
         let env = ProcessInfo.processInfo.environment
         if let raw = env["SKYFALL_ENGINE_URL"], let url = URL(string: raw), let token = env["SKYFALL_TOKEN"] {
             return Endpoint(url: url, token: token)
@@ -45,6 +46,7 @@ final class EngineProcess {
         var args = ["run", "--project", engineDir, "python", "-m", "skyfall_engine.server", "--port", String(port)]
         if let model = model ?? env["SKYFALL_MODEL"] { args += ["--model", model] }
         if env["SKYFALL_THINKING"] == "1" { args.append("--thinking") }
+        if elements || env["SKYFALL_ELEMENTS"] == "1" { args.append("--elements") }
         p.arguments = args
         p.currentDirectoryURL = URL(fileURLWithPath: engineDir)
         var childEnv = env

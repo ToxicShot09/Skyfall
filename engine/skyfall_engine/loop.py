@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 import numpy as np
@@ -25,6 +25,7 @@ from skyfall_engine.policy import Policy
 class Observation:
     frame: Image.Image
     frontmost_app: str | None = None
+    elements: list = field(default_factory=list)  # the controls on screen, when the host can list them
 
 
 class Host(Protocol):
@@ -307,6 +308,8 @@ async def run_task(
 
         ready: asyncio.Queue[Action] = asyncio.Queue()
         aio = asyncio.get_running_loop()
+        if see := getattr(policy, "set_elements", None):
+            await model_call(see, obs.elements)
         args = [obs.frame, lambda: timer.mark("first_token")]
         if streams:
             args.append(lambda action: aio.call_soon_threadsafe(ready.put_nowait, action))
@@ -347,6 +350,8 @@ async def run_task(
             )
             if out.notes:
                 timer.set(noted=out.notes)
+            if out.calls:
+                timer.set(calls=out.calls)
             if out.actions[0].kind == "answer":
                 if verify and unchecked and checks < MAX_CHECKS and step < max_steps:
                     # The model has not seen the result of its last action, and small models report

@@ -364,7 +364,7 @@ def _with_voice_server(coro_factory, port, said, monkeypatch):
 
 def test_saying_stop_during_a_task_aborts_it(monkeypatch):
     seen = _with_voice_server(_voice_session(18767, "stop", "running"), 18767, "Stop.", monkeypatch)
-    assert seen[0] == {"type": "ready", "model": "mock", "voice": True}
+    assert seen[0] == {"type": "ready", "model": "mock", "voice": True, "elements": False}
     heard = next(m for m in seen if m["type"] == "heard")
     assert heard["handled"] == "stop"
     assert seen[-1]["type"] == "done" and seen[-1]["outcome"] == "aborted"
