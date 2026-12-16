@@ -1,0 +1,39 @@
+[project]
+name = "skyfall-desktop"
+version = "0.0.1"
+description = "Skyfall's host app for Windows and Linux: screen capture, input, and the floating window."
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+dependencies = [
+    "skyfall-engine",
+    "PySide6-Essentials>=6.9",
+    "websockets>=15",
+    "pillow",
+    "numpy",
+    "sounddevice>=0.5",
+    "mss>=10.2; sys_platform != 'darwin'",
+    "pynput>=1.8.2; sys_platform != 'darwin'",
+    "comtypes>=1.4; sys_platform == 'win32'",
+    "jeepney>=0.9; sys_platform == 'linux'",
+]
+
+[dependency-groups]
+# jeepney is pure Python, so the Wayland code can be tested on any system.
+dev = ["pytest", "jeepney>=0.9"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["skyfall_desktop"]
+
+[tool.uv]
+# pynput lists evdev for a backend Skyfall does not use, and evdev needs a C compiler to install.
+override-dependencies = ["evdev>=1.3; sys_platform == 'never'"]
+
+[tool.uv.sources]
+skyfall-engine = { path = "../engine", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
