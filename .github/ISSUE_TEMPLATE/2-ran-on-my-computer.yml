@@ -1,0 +1,42 @@
+name: It ran on my computer
+description: Tell us how Skyfall did on your computer, working or not. Takes two minutes and helps a lot.
+labels: [report]
+body:
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux (X11), Linux (Wayland)]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: System version and desktop
+      placeholder: Windows 11 24H2 / Ubuntu 24.04, GNOME / macOS 15.2
+  - type: input
+    id: machine
+    attributes:
+      label: Computer
+      description: Chip or graphics card, and memory.
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: The installer finished
+        - label: The app started and loaded the model
+        - label: A typed task finished ("open the calculator and work out 12 times 9")
+        - label: A spoken task finished
+        - label: Esc twice stopped a task
+  - type: input
+    id: speed
+    attributes:
+      label: Seconds per step
+      description: Shown under the answer when a task ends.
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything that went wrong or surprised you

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea to talk over
+    url: https://github.com/ToxicShot09/skyfall/discussions
+    about: Ask how something works, or float an idea before writing it up as an issue.
+  - name: Security problem
+    url: https://github.com/ToxicShot09/skyfall/security/advisories/new
+    about: Please report security problems privately, not as an issue.

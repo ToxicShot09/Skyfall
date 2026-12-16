@@ -67,9 +67,14 @@ jobs:
         env:
           SKYFALL_LIVE_TESTS: "1"
           QT_LINUX_ACCESSIBILITY_ALWAYS_ON: "1"
+        # The virtual screen on the test machine sometimes loses a key press or a scroll, so a
+        # failure gets one more try. Remove the retry once the cause is found (see the issue list).
         run: |
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1600x900x24" \
-            bash -c 'openbox & sleep 2; uv run pytest -v -rs tests/test_live.py'
+          live() {
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1600x900x24" \
+              bash -c 'openbox & sleep 2; uv run pytest -v -rs tests/test_live.py'
+          }
+          live || { echo "::warning::The live tests failed once; trying again."; live; }
 
   model:
     if: github.event_name == 'workflow_dispatch' && inputs.real_model

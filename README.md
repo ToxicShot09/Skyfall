@@ -9,6 +9,21 @@ Tell your computer what to do and watch it happen, using only open-weight models
 
 Skyfall is an open take on the idea behind OpenAI's Skydive: a model that watches the screen and operates the computer for you. It is an independent project and is not affiliated with OpenAI.
 
+```sh
+git clone https://github.com/ToxicShot09/skyfall.git && cd skyfall && ./install.sh
+```
+
+That is the whole setup on macOS and Linux ([Windows and details](#install)). No account, no API key, no separate model server.
+
+## Why Skyfall
+
+- **Private by construction.** The model, the speech recognition and the run log are all on your computer. There is no cloud mode to turn off.
+- **Nothing else to set up.** The model is built in and downloaded by the installer. You do not need to run a model server yourself or bring a key.
+- **Runs on an ordinary computer.** Everything is tuned for a 4B model that fits in 16 GB of memory, with guards for the mistakes small models make: saying "done" too early, typing into the wrong place, going round in circles.
+- **Measured in the open.** The benchmarks are in the repository and run on your own machine. The numbers below include the failures.
+
+It is slower and less capable than a cloud agent running a far larger model, and it says so. The aim is the best computer-use agent you can run entirely on your own machine.
+
 **Status: early.** It works end to end on a live desktop, by typed or spoken command, at about 3.7 s per step on a base M5. Short tasks that fit on a page or two usually finish; long multi-page tasks often do not, because the 4B model plans poorly over many steps.
 
 **Windows and Linux support is new.** It has automated tests but has not yet been used or measured on a range of real machines. All the numbers below are from a Mac. [Please report what you find](#if-something-does-not-work).
@@ -38,7 +53,17 @@ Each step, the host waits for the screen to stop changing, sends one downscaled 
 
 ## Measured on a base Apple M5, 16 GB
 
-Click accuracy on 60 macOS samples from [ScreenSpot-v2](https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2) (a click counts when it lands inside the target box). Time is for one click, model only. With 60 samples, differences of a few points are within noise.
+**Whole tasks.** Twelve everyday tasks on test pages in a hidden browser (fill a form, change settings, find and delete a file, check out a basket and so on), each checked against the page's real state, not the model's word. One run each, so a difference of a task or two is within noise.
+
+| Model | Runs on | Tasks finished | Said "done" when it was not | Time per step (median) |
+|---|---|---|---|---|
+| Qwen3.5 4B, 4-bit (the default) | MLX | 11 of 12 | 1 | 3.1 s |
+| Qwen3.5 4B, 4-bit | llama.cpp | 12 of 12 | 0 | 4.6 s |
+| Holo3.1 4B, 4-bit | MLX | 10 of 12 | 1 | 3.3 s (on an earlier version of the loop) |
+
+Reproduce with `uv run python bench/tasks_eval.py --model mlx-community/Qwen3.5-4B-4bit` in `engine/` ([details](CONTRIBUTING.md#measuring)). Real desktops are harder than these pages: expect lower success there, most of all on long tasks.
+
+**Single clicks.** Click accuracy on 60 macOS samples from [ScreenSpot-v2](https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2) (a click counts when it lands inside the target box). Time is for one click, model only. With 60 samples, differences of a few points are within noise.
 
 | Model | Screenshot width | Accuracy | Time per click (median) | Memory |
 |---|---|---|---|---|
@@ -164,10 +189,22 @@ Skyfall's own code is Apache-2.0. llama.cpp, which the setup scripts download fo
 
 ## Roadmap
 
-1. A recorded set of real tasks with success rate and latency.
-2. One-command install, and speed and accuracy measured on Windows and Linux.
+1. Success rate and speed measured on real desktops, not only on test pages, and on Windows and Linux hardware.
+2. Better planning over long, multi-page tasks.
 3. Voice that ignores background speech and audio from the computer itself.
-4. An option for larger models on Macs with more memory.
+4. An option for larger models on computers with more memory.
+5. Background work and pressing controls by name on Windows and Linux.
+
+## Contributing
+
+Help is welcome, and most of it needs no special hardware or machine-learning background. The most useful things right now:
+
+- **Run it and tell us how it went**, most of all on Windows and Linux: there is a two-minute [form](https://github.com/ToxicShot09/skyfall/issues/new/choose) for that.
+- **Send a task that failed**, with its run log.
+- **Run the benchmark on your hardware**, or with another open model.
+- **Pick up a [`good first issue`](https://github.com/ToxicShot09/skyfall/labels/good%20first%20issue).**
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup (one script runs every test), a map of the code, and what a pull request needs.
 
 ## Tests
 

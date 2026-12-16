@@ -1,0 +1,47 @@
+name: Something went wrong
+description: A task failed, Skyfall did the wrong thing, or the app would not start.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked for, what Skyfall did, and what you expected. For a failed task, give the exact words of the task.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [macOS, Windows, Linux (X11), Linux (Wayland)]
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Computer
+      description: Chip or graphics card, and memory. For example "M3 Pro, 18 GB" or "Ryzen 7, RTX 4060 8 GB, 32 GB".
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Leave empty if you did not change it.
+      placeholder: Qwen3.5 4B (the default)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Run log for this task
+      description: >
+        The lines for this task from engine/runs/steps.jsonl. It holds the text of your tasks and of what was typed,
+        so read it first and cut out anything private. It never holds screenshots.
+      render: json
+  - type: textarea
+    id: log
+    attributes:
+      label: Engine log and check output
+      description: >
+        The end of engine.log (the README says where it is on each system) and, on Windows or Linux,
+        the output of `python -m skyfall_desktop --check`.
+      render: text
