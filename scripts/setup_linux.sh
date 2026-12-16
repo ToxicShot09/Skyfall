@@ -43,7 +43,7 @@ elif command -v pacman >/dev/null; then
 else
     INSTALL=""
     PACKAGES=() X11=() WAYLAND=()
-    echo "Unknown distribution: see the README for the system packages Skyfall needs."
+    echo "Unknown distribution: see docs/install.md for the system packages Skyfall needs."
 fi
 if [ "${XDG_SESSION_TYPE:-}" = wayland ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
     PACKAGES+=(${WAYLAND[@]+"${WAYLAND[@]}"})

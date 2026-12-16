@@ -42,6 +42,6 @@ body:
     attributes:
       label: Engine log and check output
       description: >
-        The end of engine.log (the README says where it is on each system) and, on Windows or Linux,
+        The end of engine.log (docs/install.md says where it is on each system) and, on Windows or Linux,
         the output of `python -m skyfall_desktop --check`.
       render: text
