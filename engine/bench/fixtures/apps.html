@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Skyfall benchmark apps</title>
+<!--
+  Small self-contained apps for the multi-step benchmark. The app shown is chosen by the
+  URL hash (#todo, #settings, ...). Each keeps its state in `S`, which the benchmark reads
+  through window.__state() to decide whether a task succeeded. No network, no storage.
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, "Helvetica Neue", Arial, sans-serif; color: #1d1d1f; background: #f5f5f7; }
+  header { background: #fff; border-bottom: 1px solid #d9d9de; padding: 14px 32px; display: flex; align-items: center; gap: 16px; }
+  header h1 { font-size: 19px; margin: 0; font-weight: 600; }
+  header .sub { color: #6e6e73; font-size: 13px; }
+  main { max-width: 1040px; margin: 24px auto; padding: 0 32px 80px; }
+  .card { background: #fff; border: 1px solid #d9d9de; border-radius: 12px; padding: 20px 22px; margin-bottom: 18px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; color: #515154; margin: 12px 0 5px; font-weight: 500; }
+  input[type=text], textarea { width: 100%; padding: 9px 11px; border: 1px solid #c7c7cc; border-radius: 8px; font: inherit; background: #fff; }
+  input[type=text]:focus, textarea:focus { outline: 2px solid #0a84ff; outline-offset: 0; border-color: #0a84ff; }
+  textarea { height: 130px; resize: none; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid #c7c7cc; background: #fff; cursor: pointer; }
+  button.primary { background: #0a84ff; border-color: #0a84ff; color: #fff; font-weight: 600; }
+  button.danger { background: #ff3b30; border-color: #ff3b30; color: #fff; font-weight: 600; }
+  button.small { padding: 5px 11px; font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .muted { color: #6e6e73; font-size: 13px; }
+  .list > div { padding: 11px 4px; border-bottom: 1px solid #ececf0; }
+  .list > div:last-child { border-bottom: 0; }
+  .toggle { width: 46px; height: 28px; border-radius: 14px; background: #d1d1d6; position: relative; cursor: pointer; flex: none; border: 0; padding: 0; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .1s; }
+  .toggle.on { background: #34c759; }
+  .toggle.on::after { left: 21px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { padding: 7px 14px; border: 1px solid #c7c7cc; border-radius: 18px; background: #fff; cursor: pointer; }
+  .chip.on { background: #0a84ff; border-color: #0a84ff; color: #fff; }
+  .menu { position: relative; display: inline-block; }
+  .menu .options { position: absolute; top: 40px; left: 0; background: #fff; border: 1px solid #c7c7cc; border-radius: 8px; min-width: 190px; box-shadow: 0 6px 20px rgba(0,0,0,.14); z-index: 5; }
+  .menu .options div { padding: 8px 14px; cursor: pointer; }
+  .menu .options div:hover { background: #eef4ff; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid #d9d9de; margin-bottom: 18px; }
+  .tab { padding: 9px 18px; cursor: pointer; border-bottom: 3px solid transparent; color: #515154; }
+  .tab.on { border-bottom-color: #0a84ff; color: #0a84ff; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .product { background: #fff; border: 1px solid #d9d9de; border-radius: 12px; padding: 16px; }
+  .product .pic { height: 96px; border-radius: 8px; margin-bottom: 12px; }
+  .product .name { font-weight: 600; }
+  .product .price { color: #515154; margin: 2px 0 12px; }
+  .plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .plan { border: 2px solid #d9d9de; border-radius: 12px; padding: 16px; cursor: pointer; background: #fff; }
+  .plan.on { border-color: #0a84ff; background: #f0f7ff; }
+  .plan b { display: block; font-size: 16px; }
+  .stepper { display: flex; align-items: center; gap: 14px; }
+  .stepper span { min-width: 28px; text-align: center; font-size: 18px; font-weight: 600; }
+  .banner { background: #e8f8ec; border: 1px solid #b7e4c0; color: #14532d; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; }
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 20; }
+  .dialog { background: #fff; border-radius: 14px; padding: 22px 24px; width: 420px; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+  .dialog h3 { margin: 0 0 8px; font-size: 17px; }
+  article p { margin: 0 0 16px; max-width: 760px; }
+  article h3 { margin: 34px 0 10px; font-size: 17px; }
+  .steps { display: flex; gap: 8px; margin-bottom: 18px; }
+  .steps div { flex: 1; height: 5px; border-radius: 3px; background: #d9d9de; }
+  .steps div.on { background: #0a84ff; }
+  .swatches { display: flex; gap: 14px; }
+  .swatch { width: 120px; padding: 12px; border: 2px solid #d9d9de; border-radius: 12px; cursor: pointer; text-align: center; background: #fff; }
+  .swatch.on { border-color: #1d1d1f; }
+  .swatch i { display: block; height: 44px; border-radius: 8px; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><span class="sub" id="subtitle"></span></header>
+<main id="app"></main>
+<script>
+"use strict";
+const S = {};                      // all state, read by the benchmark
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+window.__state = () => JSON.parse(JSON.stringify(S));
+const apps = {};
+let render = () => {};
+function show(title, subtitle, html) { $("title").textContent = title; $("subtitle").textContent = subtitle; $("app").innerHTML = html; }
+// Keep what the user typed across re-renders.
+function keep(ids) { const v = {}; ids.forEach((i) => { if ($(i)) v[i] = $(i).value; }); return () => ids.forEach((i) => { if ($(i) && v[i] !== undefined) $(i).value = v[i]; }); }
+
+// ---------------------------------------------------------------- shopping list
+apps.todo = () => {
+  S.items = ["coffee"];
+  render = () => {
+    show("Shopping List", "Things to buy this week", `
+      <div class="card"><h2>Add an item</h2>
+        <div class="row"><input type="text" id="new" placeholder="Item name" style="max-width:420px"><button class="primary" id="add">Add</button></div></div>
+      <div class="card"><h2>Items (${S.items.length})</h2><div class="list">
+        ${S.items.map((t) => `<div>${esc(t)}</div>`).join("")}</div></div>`);
+    const add = () => { const t = $("new").value.trim(); if (t) { S.items.push(t); render(); $("new").focus(); } };
+    $("add").onclick = add;
+    $("new").onkeydown = (e) => { if (e.key === "Enter") add(); };
+  };
+};
+
+// ---------------------------------------------------------------- settings
+apps.settings = () => {
+  Object.assign(S, { dark: false, notifications: true, language: "English", saved: false, open: false });
+  render = () => {
+    show("Settings", "Preferences for this account", `
+      ${S.saved ? '<div class="banner">Settings saved.</div>' : ""}
+      <div class="card"><h2>Appearance</h2>
+        <div class="spread"><div>Dark mode<div class="muted">Use a dark background</div></div><button class="toggle ${S.dark ? "on" : ""}" id="dark" aria-label="Dark mode"></button></div></div>
+      <div class="card"><h2>Notifications</h2>
+        <div class="spread"><div>Email notifications<div class="muted">Send me a weekly summary</div></div><button class="toggle ${S.notifications ? "on" : ""}" id="notif" aria-label="Email notifications"></button></div></div>
+      <div class="card"><h2>Language</h2>
+        <div class="menu"><button id="lang">${esc(S.language)} ▾</button>
+          ${S.open ? `<div class="options">${["English", "French", "German", "Spanish", "Japanese"].map((l) => `<div data-l="${l}">${l}</div>`).join("")}</div>` : ""}</div></div>
+      <button class="primary" id="save">Save changes</button>`);
+    $("dark").onclick = () => { S.dark = !S.dark; S.saved = false; render(); };
+    $("notif").onclick = () => { S.notifications = !S.notifications; S.saved = false; render(); };
+    $("lang").onclick = () => { S.open = !S.open; render(); };
+    document.querySelectorAll("[data-l]").forEach((el) => el.onclick = () => { S.language = el.dataset.l; S.open = false; S.saved = false; render(); });
+    $("save").onclick = () => { S.saved = true; S.savedAs = { dark: S.dark, notifications: S.notifications, language: S.language }; render(); };
+  };
+};
+
+// ---------------------------------------------------------------- mail
+apps.mail = () => {
+  Object.assign(S, { sent: [], composing: false });
+  const inbox = [["Priya Nair", "Quarterly numbers", "Attached is the summary we discussed."], ["Billing", "Your receipt", "Thanks for your payment."], ["Tom Becker", "Friday plans", "Are we still on for the hike?"]];
+  render = () => {
+    show("Mail", "Inbox", S.composing ? `
+      <div class="card"><h2>New message</h2>
+        <label for="to">To</label><input type="text" id="to" placeholder="name@example.com">
+        <label for="subject">Subject</label><input type="text" id="subject">
+        <label for="body">Message</label><textarea id="body"></textarea>
+        <div class="row" style="margin-top:14px"><button class="primary" id="send">Send</button><button id="discard">Discard</button></div></div>` : `
+      ${S.sent.length ? `<div class="banner">Message sent to ${esc(S.sent[S.sent.length - 1].to)}.</div>` : ""}
+      <div class="spread" style="margin-bottom:14px"><h2 style="margin:0">Inbox</h2><button class="primary" id="compose">Compose</button></div>
+      <div class="card list">${inbox.map((m) => `<div><b>${m[0]}</b> · ${m[1]}<div class="muted">${m[2]}</div></div>`).join("")}</div>`);
+    if (S.composing) {
+      $("send").onclick = () => { S.sent.push({ to: $("to").value.trim(), subject: $("subject").value.trim(), body: $("body").value.trim() }); S.composing = false; render(); };
+      $("discard").onclick = () => { S.composing = false; render(); };
+    } else $("compose").onclick = () => { S.composing = true; render(); };
+  };
+};
+
+// ---------------------------------------------------------------- shop
+apps.shop = () => {
+  S.cart = [];
+  const items = [["Desk Lamp", 29, "#ffd60a"], ["Notebook", 6, "#bf5af2"], ["Travel Mug", 18, "#ff9f0a"], ["Wall Clock", 24, "#64d2ff"], ["Wool Blanket", 59, "#ac8e68"], ["Pencil Set", 9, "#ff453a"],
+    ["Cutting Board", 21, "#a2845e"], ["Plant Pot", 14, "#30d158"], ["Tea Towels", 12, "#ff375f"], ["Bookends", 27, "#5e5ce6"], ["Candle", 11, "#ffcc00"], ["Storage Box", 16, "#8e8e93"],
+    ["Blue Kettle", 34, "#0a84ff"], ["Door Mat", 19, "#6e6e73"], ["Oven Glove", 8, "#ff6482"], ["Picture Frame", 13, "#40c8e0"], ["Bath Mat", 22, "#7d7aff"], ["Coat Hooks", 17, "#d1a36a"]];
+  render = () => {
+    show("Home Store", `Cart: ${S.cart.length} item${S.cart.length === 1 ? "" : "s"}`, `<div class="grid">
+      ${items.map((p, i) => `<div class="product"><div class="pic" style="background:${p[2]}"></div><div class="name">${p[0]}</div><div class="price">$${p[1]}.00</div>
+        <button class="small ${S.cart.includes(p[0]) ? "" : "primary"}" data-i="${i}">${S.cart.includes(p[0]) ? "In cart ✓" : "Add to cart"}</button></div>`).join("")}</div>`);
+    document.querySelectorAll("[data-i]").forEach((b) => b.onclick = () => { const n = items[+b.dataset.i][0]; if (!S.cart.includes(n)) S.cart.push(n); const y = window.scrollY; render(); window.scrollTo(0, y); });
+  };
+};
+
+// ---------------------------------------------------------------- booking
+apps.booking = () => {
+  Object.assign(S, { size: 2, day: "", seating: "", booked: null });
+  render = () => {
+    const restore = keep(["name"]);
+    show("Riverside Kitchen", "Reserve a table", S.booked ? `<div class="banner">Table booked for ${esc(S.booked.name)}: ${S.booked.size} people, ${S.booked.day}, ${S.booked.seating} seating.</div>` : `
+      <div class="card">
+        <label for="name">Name for the booking</label><input type="text" id="name" style="max-width:420px">
+        <label>Number of people</label><div class="stepper"><button id="minus">−</button><span id="size">${S.size}</span><button id="plus">+</button></div>
+        <label>Day</label><div class="chips">${["Thursday", "Friday", "Saturday", "Sunday"].map((d) => `<div class="chip ${S.day === d ? "on" : ""}" data-d="${d}">${d}</div>`).join("")}</div>
+        <label>Seating</label><div class="chips">${["Indoor", "Outdoor", "Bar"].map((d) => `<div class="chip ${S.seating === d ? "on" : ""}" data-s="${d}">${d}</div>`).join("")}</div>
+        <div style="margin-top:20px"><button class="primary" id="book">Book table</button> <span class="muted" id="err"></span></div></div>`);
+    restore();
+    if (S.booked) return;
+    $("minus").onclick = () => { S.size = Math.max(1, S.size - 1); render(); };
+    $("plus").onclick = () => { S.size = Math.min(12, S.size + 1); render(); };
+    document.querySelectorAll("[data-d]").forEach((el) => el.onclick = () => { S.day = el.dataset.d; render(); });
+    document.querySelectorAll("[data-s]").forEach((el) => el.onclick = () => { S.seating = el.dataset.s; render(); });
+    $("book").onclick = () => {
+      const name = $("name").value.trim();
+      if (!name || !S.day || !S.seating) { $("err").textContent = "Fill in the name, day and seating first."; return; }
+      S.booked = { name, size: S.size, day: S.day, seating: S.seating }; render();
+    };
+  };
+};
+
+// ---------------------------------------------------------------- article
+apps.article = () => {
+  S.read = true;
+  const filler = (n) => Array.from({ length: n }, (_, i) => `<p>${["Gardeners often notice the first signs in late spring, when new growth should be at its strongest. A plant that looked healthy a fortnight earlier begins to droop in the afternoon and does not recover overnight.", "It is worth checking several plants before drawing a conclusion, because a single weak specimen can simply be the result of a poor position or damage during planting.", "Records kept from one season to the next make patterns easier to see. A simple notebook with dates, weather and what was done is enough."][i % 3]}</p>`).join("");
+  render = () => show("Garden Notes", "Leaf yellowing in tomato plants", `<article class="card">
+    <h2>Why tomato leaves turn yellow</h2>
+    <p>Yellow leaves are one of the most common complaints from people growing tomatoes at home. This note sets out the three main causes and what to do about them.</p>
+    ${filler(3)}
+    <h3>Cause one: overwatering</h3><p>The most frequent cause is <b>overwatering</b>. Roots that sit in wet soil cannot take up oxygen, and the lower leaves yellow first.</p>
+    ${filler(4)}
+    <h3>Cause two: nitrogen deficiency</h3><p>The second cause is a <b>lack of nitrogen</b>. Older leaves turn pale and then yellow evenly, while new growth stays green but small.</p>
+    ${filler(4)}
+    <h3>Cause three: early blight</h3><p>The third cause is <b>early blight</b>, a fungal disease. It shows as yellow patches with dark rings, starting on the leaves nearest the ground.</p>
+    ${filler(3)}
+    <h3>Recommended treatment</h3><p>For all three, the recommended treatment starts the same way: <b>remove the affected leaves and water only at the base in the morning</b>. Feed with a balanced fertiliser if growth is pale.</p>
+    <p class="muted">End of note.</p></article>`);
+};
+
+// ---------------------------------------------------------------- account
+apps.account = () => {
+  Object.assign(S, { tab: "Profile", plan: "Free", saved: false, savedPlan: "Free" });
+  render = () => {
+    const tabs = ["Profile", "Billing", "Security"];
+    const body = {
+      Profile: `<div class="card"><h2>Profile</h2><label>Display name</label><input type="text" value="Jordan Lee" style="max-width:420px"><label>Email</label><input type="text" value="jordan@example.com" style="max-width:420px"></div>`,
+      Billing: `${S.saved ? `<div class="banner">Plan updated to ${S.savedPlan}.</div>` : ""}<div class="card"><h2>Plan</h2><div class="plans">
+        ${[["Free", "$0 / month", "1 project"], ["Pro", "$12 / month", "Unlimited projects"], ["Team", "$40 / month", "Shared workspaces"]].map((p) => `<div class="plan ${S.plan === p[0] ? "on" : ""}" data-p="${p[0]}"><b>${p[0]}</b>${p[1]}<div class="muted">${p[2]}</div></div>`).join("")}</div>
+        <div style="margin-top:18px"><button class="primary" id="saveplan">Save plan</button></div></div>`,
+      Security: `<div class="card"><h2>Security</h2><div class="spread"><div>Two-step verification<div class="muted">Ask for a code when signing in</div></div><button class="toggle" aria-label="Two-step verification"></button></div></div>`,
+    }[S.tab];
+    show("Account", "jordan@example.com", `<div class="tabs">${tabs.map((t) => `<div class="tab ${S.tab === t ? "on" : ""}" data-t="${t}">${t}</div>`).join("")}</div>${body}`);
+    document.querySelectorAll("[data-t]").forEach((el) => el.onclick = () => { S.tab = el.dataset.t; render(); });
+    document.querySelectorAll("[data-p]").forEach((el) => el.onclick = () => { S.plan = el.dataset.p; S.saved = false; render(); });
+    if ($("saveplan")) $("saveplan").onclick = () => { S.saved = true; S.savedPlan = S.plan; render(); };
+  };
+};
+
+// ---------------------------------------------------------------- files
+apps.files = () => {
+  Object.assign(S, { files: ["budget.xlsx", "draft.txt", "old-notes.txt", "photo.png", "readme.md"], renaming: null, deleting: null });
+  render = () => {
+    show("Files", "Documents", `<div class="card list">${S.files.map((f, i) => `<div class="spread">
+        ${S.renaming === i ? `<div class="row" style="flex:1"><input type="text" id="rename" value="${esc(f)}" style="max-width:360px"><button class="primary small" id="ok">Save</button><button class="small" id="cancel">Cancel</button></div>` : `<div>📄 ${esc(f)}</div>`}
+        ${S.renaming === i ? "" : `<div class="row"><button class="small" data-r="${i}">Rename</button><button class="small" data-x="${i}">Delete</button></div>`}</div>`).join("")}</div>
+      ${S.deleting !== null ? `<div class="overlay"><div class="dialog"><h3>Delete “${esc(S.files[S.deleting])}”?</h3><div class="muted">This cannot be undone.</div>
+        <div class="row" style="margin-top:18px;justify-content:flex-end"><button id="no">Cancel</button><button class="danger" id="yes">Delete</button></div></div></div>` : ""}`);
+    document.querySelectorAll("[data-r]").forEach((b) => b.onclick = () => { S.renaming = +b.dataset.r; render(); $("rename").focus(); });
+    document.querySelectorAll("[data-x]").forEach((b) => b.onclick = () => { S.deleting = +b.dataset.x; render(); });
+    if ($("ok")) {
+      const done = () => { const v = $("rename").value.trim(); if (v) S.files[S.renaming] = v; S.renaming = null; render(); };
+      $("ok").onclick = done; $("cancel").onclick = () => { S.renaming = null; render(); };
+      $("rename").onkeydown = (e) => { if (e.key === "Enter") done(); };
+    }
+    if ($("yes")) { $("yes").onclick = () => { S.files.splice(S.deleting, 1); S.deleting = null; render(); }; $("no").onclick = () => { S.deleting = null; render(); }; }
+  };
+};
+
+// ---------------------------------------------------------------- invoices
+apps.invoices = () => {
+  Object.assign(S, { query: "", open: null });
+  const rows = [["INV-1041", "January", "Northwind Ltd", "$912.00"], ["INV-1042", "February", "Northwind Ltd", "$1,030.50"], ["INV-1043", "March", "Northwind Ltd", "$1,284.00"],
+    ["INV-1044", "April", "Northwind Ltd", "$876.25"], ["INV-1045", "May", "Northwind Ltd", "$1,410.00"], ["INV-1046", "June", "Northwind Ltd", "$1,122.75"]];
+  render = () => {
+    if (S.open !== null) {
+      const r = rows[S.open];
+      show("Invoices", r[0], `<div class="card"><div class="spread"><h2 style="margin:0">Invoice ${r[0]}</h2><button id="back">Back to list</button></div>
+        <div class="list" style="margin-top:12px"><div class="spread"><span>Billing period</span><b>${r[1]} 2026</b></div><div class="spread"><span>Customer</span><b>${r[2]}</b></div>
+        <div class="spread"><span>Status</span><b>Paid</b></div><div class="spread"><span>Total</span><b>${r[3]}</b></div></div></div>`);
+      $("back").onclick = () => { S.open = null; render(); };
+      return;
+    }
+    const q = S.query.toLowerCase();
+    const shown = rows.map((r, i) => [r, i]).filter(([r]) => !q || r.join(" ").toLowerCase().includes(q));
+    show("Invoices", "Open an invoice to see its total", `<div class="card"><input type="text" id="search" placeholder="Search invoices" value="${esc(S.query)}" style="max-width:420px"></div>
+      <div class="card list">${shown.length ? shown.map(([r, i]) => `<div class="spread"><div><b>${r[0]}</b> · ${r[1]} 2026<div class="muted">${r[2]}</div></div><button class="small" data-o="${i}">Open</button></div>`).join("") : '<div class="muted">No invoices match.</div>'}</div>`);
+    $("search").oninput = () => { S.query = $("search").value; const pos = $("search").selectionStart; render(); $("search").focus(); $("search").setSelectionRange(pos, pos); };
+    document.querySelectorAll("[data-o]").forEach((b) => b.onclick = () => { S.open = +b.dataset.o; S.opened = rows[S.open][1]; render(); });
+  };
+};
+
+// ---------------------------------------------------------------- setup wizard
+apps.wizard = () => {
+  Object.assign(S, { step: 1, name: "", theme: "", done: false });
+  render = () => {
+    const bar = `<div class="steps">${[1, 2, 3].map((i) => `<div class="${S.step >= i ? "on" : ""}"></div>`).join("")}</div>`;
+    const pages = {
+      1: `<h2>Step 1 of 3: Your name</h2><label for="wname">What should we call you?</label><input type="text" id="wname" value="${esc(S.name)}" style="max-width:420px">
+          <div style="margin-top:18px"><button class="primary" id="next">Continue</button> <span class="muted" id="err"></span></div>`,
+      2: `<h2>Step 2 of 3: Pick a theme</h2><div class="swatches">${[["Blue", "#0a84ff"], ["Green", "#30d158"], ["Orange", "#ff9f0a"]].map((t) => `<div class="swatch ${S.theme === t[0] ? "on" : ""}" data-th="${t[0]}"><i style="background:${t[1]}"></i>${t[0]}</div>`).join("")}</div>
+          <div class="row" style="margin-top:18px"><button id="prev">Back</button><button class="primary" id="next">Continue</button> <span class="muted" id="err"></span></div>`,
+      3: `<h2>Step 3 of 3: Confirm</h2><div class="list"><div class="spread"><span>Name</span><b>${esc(S.name)}</b></div><div class="spread"><span>Theme</span><b>${esc(S.theme)}</b></div></div>
+          <div class="row" style="margin-top:18px"><button id="prev">Back</button><button class="primary" id="finish">Finish setup</button></div>`,
+    };
+    show("Welcome", "Set up your workspace", S.done ? `<div class="banner">Setup complete. Welcome, ${esc(S.name)}.</div>` : `<div class="card">${bar}${pages[S.step]}</div>`);
+    if (S.done) return;
+    if ($("wname")) $("wname").oninput = () => { S.name = $("wname").value.trim(); };
+    if ($("prev")) $("prev").onclick = () => { S.step -= 1; render(); };
+    document.querySelectorAll("[data-th]").forEach((el) => el.onclick = () => { S.theme = el.dataset.th; render(); });
+    if ($("next")) $("next").onclick = () => {
+      if (S.step === 1 && !S.name) { $("err").textContent = "Enter a name first."; return; }
+      if (S.step === 2 && !S.theme) { $("err").textContent = "Pick a theme first."; return; }
+      S.step += 1; render();
+    };
+    if ($("finish")) $("finish").onclick = () => { S.done = true; render(); };
+  };
+};
+
+const name = location.hash.slice(1);
+if (apps[name]) { apps[name](); render(); } else show("Benchmark apps", "", `<div class="card">Unknown app: ${esc(name)}</div>`);
+</script>
+</body>
+</html>
