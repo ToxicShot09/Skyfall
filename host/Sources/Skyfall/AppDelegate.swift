@@ -170,7 +170,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpMenuBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "Skyfall"
+        if let icon = Bundle.main.image(forResource: "MenuBarIcon") {
+            icon.size = NSSize(width: 18, height: 18)
+            icon.isTemplate = true  // macOS colours it to suit the menu bar
+            icon.accessibilityDescription = "Skyfall"
+            item.button?.image = icon
+            item.button?.toolTip = "Skyfall"
+        } else {
+            item.button?.title = "Skyfall"  // run straight from the Swift build, without the app's resources
+        }
         let menu = NSMenu()
         menu.addItem(withTitle: "Show Skyfall", action: #selector(focusInput), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Stop Current Task", action: #selector(stopFromMenu), keyEquivalent: "").target = self

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/skyfall-mark-white.svg">
+  <img src="assets/skyfall-mark.svg" width="112" height="112" alt="">
+</picture>
+
 # Skyfall
 
 Tell your computer what to do and watch it happen, using only open-weight models that run on the computer itself. Nothing on your screen leaves the machine. For macOS, Windows and Linux.

@@ -167,8 +167,31 @@ final class HUD: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         content.material = .hudWindow
         content.state = .active
         content.addSubview(stack)
+        // The logo and name, in the middle of the title bar.
+        let logo = NSImageView()
+        if let mark = Bundle.main.image(forResource: "MenuBarIcon")?.copy() as? NSImage {
+            mark.isTemplate = true
+            logo.image = mark
+            logo.contentTintColor = .labelColor
+        } else {
+            logo.isHidden = true  // run straight from the Swift build, without the app's resources
+        }
+        logo.imageScaling = .scaleProportionallyUpOrDown
+        logo.setAccessibilityElement(false)  // the name beside it says the same
+        let name = NSTextField(labelWithString: "Skyfall")
+        name.font = .systemFont(ofSize: 12, weight: .medium)
+        name.textColor = .secondaryLabelColor
+        let title = NSStackView(views: [logo, name])
+        title.orientation = .horizontal
+        title.spacing = 4
+        title.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(title)
         panel.contentView = content
         NSLayoutConstraint.activate([
+            logo.widthAnchor.constraint(equalToConstant: 16),
+            logo.heightAnchor.constraint(equalToConstant: 16),
+            title.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            title.centerYAnchor.constraint(equalTo: content.topAnchor, constant: 15),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             stack.topAnchor.constraint(equalTo: content.topAnchor),

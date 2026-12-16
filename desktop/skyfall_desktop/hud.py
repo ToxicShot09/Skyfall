@@ -11,6 +11,8 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget
 
+from skyfall_desktop.icon import mark
+
 WIDTH, MARGIN = 380, 14
 MAX_FIELD_LINES, MAX_ANSWER_HEIGHT = 6, 340
 
@@ -139,6 +141,7 @@ class HUD(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, transparent)
         self.setFixedWidth(WIDTH)
 
+        self.logo = QLabel()
         name = QLabel("Skyfall", objectName="name")
         self.menu_button = QToolButton(toolTip="Menu", accessibleName="Menu", popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu_button.setMenu(menu)
@@ -149,6 +152,8 @@ class HUD(QWidget):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         top = QHBoxLayout()
         top.setSpacing(2)
+        top.addWidget(self.logo)
+        top.addSpacing(4)
         top.addWidget(name, 1)
         top.addWidget(self.menu_button)
         top.addWidget(self.close_button)
@@ -215,6 +220,7 @@ class HUD(QWidget):
     def _apply_theme(self, *_) -> None:
         self._colours = _DARK if is_dark() else _LIGHT
         self.setStyleSheet(_STYLE.format(**self._colours))
+        self.logo.setPixmap(mark(18, is_dark(), self.devicePixelRatioF()))
         self.menu_button.setIcon(_icon("menu", self._colours["muted"]))
         self.close_button.setIcon(_icon("close", self._colours["muted"]))
         self.set_activity(self._activity)

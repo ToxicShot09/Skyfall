@@ -18,6 +18,7 @@ BIN="$(swift build -c release --package-path "$ROOT/host" --show-bin-path)/Skyfa
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Skyfall"
+cp "$ROOT/assets/Skyfall.icns" "$ROOT/assets/MenuBarIcon.pdf" "$APP/Contents/Resources/"
 # Where the app finds the Python engine. This build runs the engine from the repo.
 printf '%s\n' "$ROOT/engine" > "$APP/Contents/Resources/engine-path"
 
@@ -30,6 +31,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Skyfall</string>
     <key>CFBundleDisplayName</key><string>Skyfall</string>
     <key>CFBundleExecutable</key><string>Skyfall</string>
+    <key>CFBundleIconFile</key><string>Skyfall</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.0.1</string>
     <key>CFBundleVersion</key><string>1</string>
