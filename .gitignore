@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Swift
+.build/
+*.xcodeproj/
+DerivedData/
+
+# Build output
+dist/
+*.app/
+
+# Run data: metrics logs and captured frames can contain screen content
+runs/
+*.jsonl
+engine/bench/results/
+
+# macOS
+.DS_Store
