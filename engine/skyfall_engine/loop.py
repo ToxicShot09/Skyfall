@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+import numpy as np
 from PIL import Image
 
 from skyfall_engine import annotate, safety
@@ -47,6 +48,8 @@ class Abort(Exception):
 
 REPEAT_WARN, REPEAT_BLOCK = 2, 4  # identical actions in a row before the model is told, then stopped
 WRAP_UP_AT = 3  # steps from the limit at which the model is told to finish
+SCROLL_HINTS = (6, 10)  # scrolls in a row at which the model is told to stop and think
+MAX_SCROLL_HINTS = 2  # warnings for hitting the end or doubling back; the next one ends the task
 MAX_CHECKS = 2  # times per task the model is made to look again before its "done" is accepted
 _CHANGES = ("click", "write", "key", "drag", "open_app", "open_url")  # actions that can alter something
 
@@ -68,6 +71,51 @@ def _check_request(task: str, last: Action | None = None) -> str:
         f"also added, saved or sent.{left_typed} If any part is missing or wrong, fix it now. "
         "If every part is visibly done, call answer again."
     )
+
+
+def _thumb(frame: Image.Image) -> np.ndarray:
+    return np.asarray(frame.convert("L").resize((64, 40)), dtype=np.int16)
+
+
+def _same_screen(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two screenshots show the same thing, give or take a pointer or a blinking cursor."""
+    return float(np.abs(a - b).mean()) < 1.5
+
+
+def _scroll_hint(directions: list[str], stuck: bool, hinted_turns: int) -> tuple[str, bool] | None:
+    """What to tell a model that keeps scrolling, and whether it counts towards stopping the
+    task, or None if there is nothing to say yet. A long run in one direction is only remarked
+    on: a long article is read that way. Hitting the end, or doubling back, counts.
+
+    A small model that cannot find something on a page tends to scroll to the end, then back,
+    then down again, for as long as it is allowed. Scrolling is never blocked as a repeated
+    action, because reading a long page needs many scrolls, so it is watched here instead.
+    """
+    last = directions[-1]
+    turns = sum(a != b for a, b in zip(directions, directions[1:]))
+    if stuck:
+        end = {"down": "bottom", "up": "top"}.get(last, "end")
+        return (
+            f"The page did not move: you are at the {end} of it. Do not scroll {last} again. If what you need was not "
+            "on this page, call answer and say so, or look somewhere else: another page, or a search."
+        ), True
+    if turns >= 2 and turns > hinted_turns:
+        return (
+            "You are scrolling back and forth over the same page, and have seen all of it. Call answer with what "
+            "your notes hold, and say plainly if the information is not on this page."
+        ), True
+    if len(directions) in SCROLL_HINTS:
+        return (
+            f"You have scrolled {len(directions)} times in a row. If this page does not have what you need, stop "
+            "scrolling: call answer and say so, or try a search."
+        ), False
+    return None
+
+
+def _gave_up_scrolling(policy) -> str:
+    notes = list(getattr(policy, "saved_notes", []))
+    text = "I scrolled through the whole page and could not find that on it."
+    return text + ("\n\nWhat I noted on the way:\n" + "\n".join(f"- {n}" for n in notes) if notes else "")
 
 
 def _signature(action) -> tuple:
@@ -120,6 +168,10 @@ async def run_task(
     note_boxes: list[annotate.Box] = []  # where this task's notes are, so they do not overlap
     notes_written: set[str] = set()
     checks = 0
+    scrolls: list[str] = []  # directions scrolled since the last action of any other kind
+    scroll_hints, hinted_turns = 0, 0
+    scrolled_last_step = False
+    before_scroll: np.ndarray | None = None  # the screen as it was before the last scroll
     streams = "on_action" in inspect.signature(policy.step).parameters
     inspect_target = getattr(host, "inspect", None)
 
@@ -139,6 +191,20 @@ async def run_task(
             timer.set(task=task[:500])
         obs = await host.observe()
         timer.mark("frame")
+        thumb = _thumb(obs.frame)
+        if scrolled_last_step and scrolls:
+            stuck = before_scroll is not None and _same_screen(before_scroll, thumb)
+            if found := _scroll_hint(scrolls, stuck, hinted_turns):
+                hint, counts = found
+                if counts and scroll_hints >= MAX_SCROLL_HINTS:
+                    timer.set(stopped="scrolling without finding anything")
+                    metrics.write(timer.record())
+                    return _end(metrics, run_id, "done", _gave_up_scrolling(policy), step - 1)
+                scroll_hints += counts
+                hinted_turns = sum(a != b for a, b in zip(scrolls, scrolls[1:]))
+                timer.set(scroll_hint=hint[:80])
+                await model_call(policy.add_guidance, hint)
+        before_scroll, scrolled_last_step = thumb, False
         await host.status("thinking", "")
 
         # Run the reply's actions in order, each as soon as the model has finished writing it, so
@@ -150,7 +216,7 @@ async def run_task(
         targets: list[str] = []
 
         async def run_one(action: Action) -> None:
-            nonlocal stopped, last_sig, repeats, unchecked, last_change
+            nonlocal stopped, last_sig, repeats, unchecked, last_change, scrolled_last_step, scroll_hints, hinted_turns
             if abort.is_set():
                 raise _Stopped()
             if stopped:
@@ -225,6 +291,12 @@ async def run_task(
                 await host.settle()
             await host.status("acting", action.describe())
             result = await host.execute(action)
+            if action.kind == "scroll":
+                scrolls.append(action.direction or "down")
+                scrolled_last_step = True
+            elif action.kind not in ("wait", "note", "point"):
+                scrolls.clear()  # it went on to something else, so the count starts again
+                scroll_hints = hinted_turns = 0
             if action.kind in _CHANGES:
                 unchecked = True
                 last_change = action

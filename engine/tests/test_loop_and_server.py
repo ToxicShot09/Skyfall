@@ -266,7 +266,12 @@ def test_repeated_action_is_flagged_then_stopped_but_scrolling_is_not():
     res, records = run([click] * 5 + [Action("answer", text="ok")], host)
     assert len(host.executed) == 3  # fourth and fifth identical clicks are not sent
     assert records[3]["blocked"] == "repeated action"
-    host = FakeHost()
+
+    class MovingPage(FakeHost):  # each scroll shows something new, as on a long page
+        async def observe(self):
+            return Observation(Image.new("RGB", (64, 40), (len(self.executed) * 30, 0, 0)), self.app)
+
+    host = MovingPage()
     run([Action("scroll", x=0.5, y=0.5, direction="down")] * 6 + [Action("answer", text="ok")], host)
     assert len(host.executed) == 6
 
@@ -609,3 +614,75 @@ def test_notes_are_numbered_and_sent_to_the_host_with_their_place_and_need_no_ap
     again = Action("note", x=0.2, y=0.2, element="Send button", text="Sends the  message.")
     run([script[0], again, script[2]], host)
     assert len(host.executed) == 1
+
+
+def test_scrolling_that_finds_nothing_is_called_out_and_then_stopped():
+    """A page scrolled to its end and back, over and over (taken from a real run that did this for 20 steps)."""
+
+    class Page(FakeHost):
+        """A page three screens long: the picture changes with the scroll position, and not at either end."""
+
+        def __init__(self):
+            super().__init__()
+            self.at = 0
+
+        async def observe(self):
+            return Observation(Image.new("RGB", (64, 40), (80 * self.at, 80 * self.at, 80 * self.at)), "Safari")
+
+        async def execute(self, action):
+            if action.kind == "scroll":
+                self.at = max(0, min(2, self.at + (1 if action.direction == "down" else -1)))
+            return await super().execute(action)
+
+    class Recording(MockPolicy):
+        def __init__(self, script):
+            super().__init__(script, delay_s=0)
+            self.told = []
+
+        def add_guidance(self, text):
+            self.told.append(text)
+
+    def go(script, max_steps=25):
+        policy, host = Recording(script), Page()
+
+        async def inner():
+            ex = ThreadPoolExecutor(1)
+
+            async def model_call(fn, *a):
+                return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+            return await run_task("which players were added?", host, policy, model_call, MetricsLog(None), asyncio.Event(), max_steps=max_steps)
+
+        return asyncio.run(inner()), policy, host
+
+    down, up = (Action("scroll", x=0.5, y=0.5, direction=d) for d in ("down", "up"))
+
+    # Down past the bottom: told it is at the bottom. Then back and forth: told that, then stopped.
+    res, policy, host = go([down, down, down, up, down, up, down, up, down, up])
+    assert "bottom of it" in policy.told[0]
+    assert any("back and forth" in t for t in policy.told)
+    assert res.outcome == "done" and res.answer.startswith("I scrolled through the whole page and could not find")
+    assert len(host.executed) < 8  # not left to run to the step limit
+
+    # Reading a page to the end and answering is untouched: one remark at the bottom at most, and the answer stands.
+    res, policy, _ = go([down, down, Action("answer", text="found it")])
+    assert (res.outcome, res.answer, policy.told) == ("done", "found it", [])
+
+    # A long run in one direction is remarked on but never stops the task by itself.
+    class Endless(Page):
+        async def observe(self):
+            self.n = getattr(self, "n", 0) + 1
+            return Observation(Image.new("RGB", (64, 40), (self.n * 9 % 255, 0, 0)), "Safari")
+
+    policy, host = Recording([down] * 12 + [Action("answer", text="read it all")]), Endless()
+
+    async def long_read():
+        ex = ThreadPoolExecutor(1)
+
+        async def model_call(fn, *a):
+            return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+        return await run_task("summarise this", host, policy, model_call, MetricsLog(None), asyncio.Event())
+
+    res = asyncio.run(long_read())
+    assert res.answer == "read it all" and len(policy.told) == 2 and all("times in a row" in t for t in policy.told)
