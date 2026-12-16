@@ -1,0 +1,561 @@
+"""Loop and server behaviour with a scripted policy and a fake host. No model weights needed."""
+
+import asyncio
+import io
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from PIL import Image
+from websockets.asyncio.client import connect
+
+from skyfall_engine import platforms, server
+from skyfall_engine.actions import Action
+from skyfall_engine.loop import Observation, run_task
+from skyfall_engine.metrics import MetricsLog
+from skyfall_engine.policy import MockPolicy
+
+FRAME = Image.new("RGB", (64, 40), "white")
+
+
+class FakeHost:
+    def __init__(self, approve=True, app="Finder"):
+        self.executed, self.asked, self._approve, self.app = [], [], approve, app
+
+    async def observe(self):
+        return Observation(FRAME, self.app)
+
+    async def execute(self, action):
+        self.executed.append(action)
+        return "Done."
+
+    async def settle(self):
+        self.settles = getattr(self, "settles", 0) + 1
+
+    async def approve(self, action, reason):
+        self.asked.append((action, reason))
+        return self._approve
+
+    async def status(self, phase, text):
+        pass
+
+
+def run(script, host, abort=None, max_steps=25):
+    async def go():
+        ex = ThreadPoolExecutor(1)
+
+        async def model_call(fn, *a):
+            return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+        metrics = MetricsLog(None)
+        res = await run_task("t", host, MockPolicy(script, delay_s=0), model_call, metrics, abort or asyncio.Event(), max_steps=max_steps)
+        return res, metrics.records
+
+    return asyncio.run(go())
+
+
+def test_runs_script_to_answer_and_records_timings():
+    host = FakeHost()
+    res, records = run([Action("key", keys="cmd+space"), Action("write", text="Notes", press_enter=True), Action("answer", text="ok")], host)
+    assert (res.outcome, res.answer, res.steps) == ("done", "ok", 4)  # the fourth step is the look-again check
+    assert [a.kind for a in host.executed] == ["key", "write"]
+    steps, end = records[:-1], records[-1]
+    assert all({"frame", "first_token", "action_parsed"} <= r.keys() for r in steps)
+    assert "executed" in steps[0] and "executed" not in steps[2]  # answer is not executed
+    assert steps[0]["task"] == "t" and steps[0]["did"]
+    assert (end["outcome"], end["answer"], end["steps"]) == ("done", "ok", 4)
+
+
+def test_risky_click_waits_for_approval_and_is_skipped_when_declined():
+    host = FakeHost(approve=False)
+    res, _ = run([Action("click", x=0.5, y=0.5, element="Send button in Mail"), Action("answer", text="stopped")], host)
+    assert len(host.asked) == 1 and "send" in host.asked[0][1]
+    assert host.executed == [] and res.outcome == "done"
+
+
+def test_risky_click_runs_when_approved():
+    host = FakeHost(approve=True)
+    run([Action("click", x=0.5, y=0.5, element="Delete button"), Action("answer", text="x")], host)
+    assert len(host.executed) == 1
+
+
+def test_denied_app_blocks_without_asking():
+    host = FakeHost(app="1Password")
+    run([Action("click", x=0.1, y=0.1, element="Vault"), Action("answer", text="x")], host)
+    assert host.executed == [] and host.asked == []
+
+
+def test_abort_before_first_step():
+    abort = asyncio.Event()
+    abort.set()
+    host = FakeHost()
+    res, _ = run([Action("key", keys="a")], host, abort)
+    assert res.outcome == "aborted" and host.executed == []
+
+
+def test_step_limit():
+    res, _ = run([Action("key", keys="a")], FakeHost(), max_steps=4)
+    assert (res.outcome, res.steps) == ("step_limit", 4)
+
+
+# --- over the wire ----------------------------------------------------------
+
+TOKEN = "t" * 32
+
+
+def jpeg():
+    buf = io.BytesIO()
+    FRAME.save(buf, "JPEG")
+    return buf.getvalue()
+
+
+async def _session(port, token, script):
+    """Act as the host: answer observe and action requests until `done`."""
+    seen = []
+    async with connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(json.dumps({"type": "hello", "token": token}))
+        async for raw in ws:
+            msg = json.loads(raw)
+            seen.append(msg)
+            match msg["type"]:
+                case "ready":
+                    await ws.send(json.dumps({"type": "task", "text": "make a shopping list in Notes"}))
+                case "observe":
+                    await ws.send(json.dumps({"type": "frame", "id": msg["id"], "frontmost_app": "Finder"}))
+                    await ws.send(jpeg())
+                case "action":
+                    await ws.send(json.dumps({"type": "result", "id": msg["id"], "ok": True, "message": "Done."}))
+                case "settle":
+                    await ws.send(json.dumps({"type": "settled", "id": msg["id"]}))
+                case "done":
+                    break
+    return seen
+
+
+def _with_server(coro_factory, port):
+    async def go():
+        srv = asyncio.create_task(server.serve_forever(port, TOKEN, "mock", None, {}))
+        await asyncio.sleep(0.2)
+        try:
+            return await asyncio.wait_for(coro_factory(), 10)
+        finally:
+            srv.cancel()
+
+    return asyncio.run(go())
+
+
+def test_end_to_end_over_websocket():
+    seen = _with_server(lambda: _session(18765, TOKEN, None), 18765)
+    types = [m["type"] for m in seen]
+    assert types[0] == "ready" and types[-1] == "done"
+    actions = [m["action"] for m in seen if m["type"] == "action"]
+    here = platforms.CURRENT  # the scripted run opens an app the way this system does
+    assert actions == [{"kind": "key", "keys": here.launcher_keys}, {"kind": "write", "text": here.sample_app, "press_enter": True}]
+    assert seen[-1]["outcome"] == "done" and seen[-1]["steps"] == 4
+
+
+def test_wrong_token_is_rejected():
+    async def bad():
+        async with connect("ws://127.0.0.1:18766") as ws:
+            await ws.send(json.dumps({"type": "hello", "token": "wrong"}))
+            with pytest.raises(Exception):
+                await asyncio.wait_for(ws.recv(), 3)
+            return ws.close_code
+
+    assert _with_server(bad, 18766) == 4003
+
+
+def test_history_is_bounded_and_keeps_user_guidance():
+    from skyfall_engine.policy import HoloPolicy
+
+    pol = HoloPolicy(keep_steps=3)
+    pol._messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "task"}]
+    pol._images = []
+    for i in range(10):
+        pol._append_observation(FRAME)
+        pol._messages.append({"role": "assistant", "content": "", "tool_calls": []})
+        pol.record_result("Done.")
+        if i == 1:
+            pol.add_guidance("use the blue one")
+    pol._append_observation(FRAME)
+    roles = [m["role"] for m in pol._messages]
+    assert roles[:2] == ["system", "user"]
+    assert roles.count("assistant") == 3
+    assert any(m["content"] == "use the blue one" for m in pol._messages)
+    assert len(pol._images) == 1 and roles[-1] == "user"
+
+
+# --- several actions in one reply --------------------------------------------
+
+from skyfall_engine.adapters import holo  # noqa: E402
+from skyfall_engine.policy import StepOutput  # noqa: E402
+
+
+def _call(name, **params):
+    body = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in params.items())
+    return f"<tool_call>\n<function={name}>\n{body}</function>\n</tool_call>"
+
+
+def test_batch_keeps_keyboard_follow_ups():
+    text = "Open Spotlight.\n" + _call("key", keys="cmd+space") + "\n" + _call("write", content="Notes", press_enter="true")
+    assert [a.kind for _, _, a in holo.parse_batch(text)] == ["key", "write"]
+
+
+def test_batch_click_then_write_is_allowed_but_second_click_is_cut():
+    text = _call("click", element="Search field", x=500, y=40) + _call("write", content="hi") + _call("click", element="Go", x=700, y=40) + _call("key", keys="return")
+    assert [a.kind for _, _, a in holo.parse_batch(text)] == ["click", "write"]
+
+
+def test_batch_cuts_answer_that_follows_actions_and_caps_length():
+    assert [a.kind for _, _, a in holo.parse_batch(_call("write", content="x") + _call("answer", content="done"))] == ["write"]
+    six = "".join(_call("key", keys="tab") for _ in range(6))
+    assert len(holo.parse_batch(six)) == holo.MAX_BATCH
+
+
+def test_batch_cuts_at_unparseable_call_but_first_must_be_valid():
+    assert len(holo.parse_batch(_call("key", keys="tab") + _call("bogus"))) == 1
+    with pytest.raises(Exception):
+        holo.parse_batch(_call("bogus"))
+
+
+class BatchPolicy(MockPolicy):
+    """Returns a fixed batch on the first step, then answers."""
+
+    def __init__(self, batch):
+        super().__init__()
+        self.batch, self.results, self.n = batch, [], 0
+
+    def step(self, frame, on_first_token=None):
+        self.n += 1
+        return StepOutput(self.batch if self.n == 1 else [Action("answer", text="ok")], raw="")
+
+    def record_result(self, result):
+        self.results.append(result)
+
+
+def _run_policy(policy, host):
+    async def go():
+        ex = ThreadPoolExecutor(1)
+
+        async def model_call(fn, *a):
+            return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+        metrics = MetricsLog(None)
+        return await run_task("t", host, policy, model_call, metrics, asyncio.Event()), metrics.records
+
+    return asyncio.run(go())
+
+
+def test_loop_runs_a_batch_in_one_step_with_settle_between():
+    host, pol = FakeHost(), BatchPolicy([Action("key", keys="cmd+space"), Action("write", text="Notes", press_enter=True)])
+    res, records = _run_policy(pol, host)
+    assert [a.kind for a in host.executed] == ["key", "write"] and res.steps == 3
+    assert host.settles == 1 and records[0]["n_actions"] == 2 and pol.results[:2] == ["Done.", "Done."]
+
+
+def test_loop_skips_rest_of_batch_after_declined_action():
+    host = FakeHost(approve=False)
+    pol = BatchPolicy([Action("key", keys="cmd+delete"), Action("write", text="x")])
+    _run_policy(pol, host)
+    assert host.executed == [] and len(pol.results) == 2 and pol.results[1].startswith("Skipped")
+
+
+def test_repeated_action_is_flagged_then_stopped_but_scrolling_is_not():
+    click = Action("click", x=0.5, y=0.5)
+    host = FakeHost()
+    res, records = run([click] * 5 + [Action("answer", text="ok")], host)
+    assert len(host.executed) == 3  # fourth and fifth identical clicks are not sent
+    assert records[3]["blocked"] == "repeated action"
+    host = FakeHost()
+    run([Action("scroll", x=0.5, y=0.5, direction="down")] * 6 + [Action("answer", text="ok")], host)
+    assert len(host.executed) == 6
+
+
+def test_step_limit_reports_saved_notes():
+    from skyfall_engine.loop import _out_of_steps
+
+    class P:
+        saved_notes = ["a fact"]
+
+    assert "a fact" in _out_of_steps(P(), 25) and "25" in _out_of_steps(object(), 25)
+
+
+# --- voice --------------------------------------------------------------------
+
+from skyfall_engine import asr  # noqa: E402
+
+
+def test_stop_phrases():
+    assert asr.is_stop("Stop.") and asr.is_stop("never mind") and asr.is_stop("Cancel that!")
+    assert not asr.is_stop("stop the timer in the Clock app") and not asr.is_stop("")
+
+
+class FakeTranscriber:
+    said = "stop"
+
+    def __init__(self, model_id):
+        pass
+
+    def load(self):
+        pass
+
+    def transcribe(self, pcm):
+        return self.said
+
+
+def _voice_session(port, said, speak_when):
+    """Host that speaks once: either at `ready` (nothing running) or after the first action."""
+
+    async def go():
+        seen, spoke = [], False
+        async with connect(f"ws://127.0.0.1:{port}") as ws:
+            await ws.send(json.dumps({"type": "hello", "token": TOKEN}))
+
+            async def speak():
+                await ws.send(json.dumps({"type": "listen", "on": True}))
+                await ws.send(json.dumps({"type": "audio"}))
+                await ws.send(b"\x00\x00" * 16000)
+
+            async for raw in ws:
+                msg = json.loads(raw)
+                seen.append(msg)
+                match msg["type"]:
+                    case "ready":
+                        if speak_when == "idle":
+                            await speak()
+                        else:
+                            await ws.send(json.dumps({"type": "task", "text": "make a shopping list in Notes"}))
+                    case "heard" if speak_when == "idle":
+                        break
+                    case "observe":
+                        await ws.send(json.dumps({"type": "frame", "id": msg["id"], "frontmost_app": "Finder"}))
+                        await ws.send(jpeg())
+                    case "action":
+                        await ws.send(json.dumps({"type": "result", "id": msg["id"], "ok": True, "message": "Done."}))
+                        if not spoke:
+                            spoke = True
+                            await speak()
+                    case "done":
+                        break
+        return seen
+
+    return go
+
+
+def _with_voice_server(coro_factory, port, said, monkeypatch):
+    FakeTranscriber.said = said
+    monkeypatch.setattr(asr, "make_transcriber", FakeTranscriber)
+
+    async def go():
+        srv = asyncio.create_task(server.serve_forever(port, TOKEN, "mock", None, {}, "fake"))
+        await asyncio.sleep(0.2)
+        try:
+            return await asyncio.wait_for(coro_factory(), 10)
+        finally:
+            srv.cancel()
+
+    return asyncio.run(go())
+
+
+def test_saying_stop_during_a_task_aborts_it(monkeypatch):
+    seen = _with_voice_server(_voice_session(18767, "stop", "running"), 18767, "Stop.", monkeypatch)
+    assert seen[0] == {"type": "ready", "model": "mock", "voice": True}
+    heard = next(m for m in seen if m["type"] == "heard")
+    assert heard["handled"] == "stop"
+    assert seen[-1]["type"] == "done" and seen[-1]["outcome"] == "aborted"
+    assert sum(m["type"] == "action" for m in seen) == 1  # nothing ran after the user spoke
+
+
+def test_speech_during_a_task_steers_it_and_speech_when_idle_is_handed_back(monkeypatch):
+    seen = _with_voice_server(_voice_session(18768, "", "running"), 18768, "use the blue one", monkeypatch)
+    heard = next(m for m in seen if m["type"] == "heard")
+    assert (heard["text"], heard["handled"]) == ("use the blue one", "guidance")
+    assert seen[-1]["outcome"] == "done"
+    seen = _with_voice_server(_voice_session(18769, "", "idle"), 18769, "open Notes", monkeypatch)
+    assert seen[-1] == {"type": "heard", "text": "open Notes", "handled": "none"}
+
+
+def test_earlier_tasks_are_passed_to_the_next_one():
+    s = server.Session(None, MockPolicy([]), None, None)
+    assert s._context() == ""
+    for i in range(6):
+        s._remember(f"task {i}", "an answer\nover two lines")
+    ctx = s._context()
+    assert "task 5" in ctx and "task 1" not in ctx and "an answer over two lines" in ctx
+    assert ctx.endswith("The user now asks: ")
+
+    seen = []
+
+    class P(MockPolicy):
+        def reset(self, task):
+            seen.append(task)
+            super().reset(task)
+
+    async def model_call(fn, *a):
+        return fn(*a)
+
+    host = FakeHost()
+    asyncio.run(run_task("now summarise it", host, P([Action("answer", text="ok")], delay_s=0), model_call, MetricsLog(None), asyncio.Event(), context=ctx))
+    assert seen[0].startswith("Earlier in this conversation") and seen[0].endswith("now summarise it")
+
+
+# --- streaming and real targets ---------------------------------------------------
+
+
+def test_first_action_runs_while_the_model_is_still_writing_the_second():
+    import threading
+    import time as _time
+
+    first_ran = threading.Event()
+    order = []
+
+    class Host(FakeHost):
+        async def execute(self, action):
+            order.append(("ran", action.kind))
+            first_ran.set()
+            return await super().execute(action)
+
+    class Streaming(MockPolicy):
+        calls = 0
+
+        def step(self, frame, on_first_token=None, on_action=None):
+            Streaming.calls += 1
+            if Streaming.calls > 1:
+                return StepOutput([Action("answer", text="ok")], raw="")
+            a, b = Action("key", keys="cmd+t"), Action("write", text="hi")
+            on_action(a)
+            order.append(("model saw first run", first_ran.wait(2)))  # still "writing" the second call
+            on_action(b)
+            _time.sleep(0.05)
+            order.append(("model finished", None))
+            return StepOutput([a, b], raw="")
+
+    host = Host()
+    ex = ThreadPoolExecutor(1)
+
+    async def go():
+        async def model_call(fn, *a):
+            return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+        return await run_task("t", host, Streaming([]), model_call, MetricsLog(None), asyncio.Event())
+
+    res = asyncio.run(go())
+    assert res.outcome == "done"
+    assert [a.kind for a in host.executed] == ["key", "write"]  # each exactly once, in order
+    assert order[0] == ("ran", "key") and order[1] == ("model saw first run", True)
+    assert host.settles == 1  # the screen settles between the two
+
+
+def test_real_target_under_the_pointer_feeds_the_safety_check():
+    class Host(FakeHost):
+        async def inspect(self, action):
+            return self.target
+
+    host = Host(approve=False)
+    host.target = "link \"Blog post\""
+    run([Action("click", x=0.5, y=0.5), Action("answer", text="ok")], host)
+    assert host.asked == [] and len(host.executed) == 1  # a link that mentions a risky word is not asked about
+
+    host = Host(approve=False)
+    host.target = "button \"Send\""
+    res, records = run([Action("click", x=0.5, y=0.5, element="the blue button"), Action("answer", text="ok")], host)
+    assert len(host.asked) == 1 and host.executed == []  # asked because of the real label, and declined
+    assert records[0]["targets"] == ['button "Send"']
+
+
+# --- modes and instant commands -------------------------------------------------------
+
+
+def _run_mode(script, host, mode):
+    async def go():
+        async def model_call(fn, *a):
+            return fn(*a)
+
+        return await run_task("t", host, MockPolicy(script, delay_s=0), model_call, MetricsLog(None), asyncio.Event(), mode=mode)
+
+    return asyncio.run(go())
+
+
+def test_confirm_mode_asks_before_every_action_and_guide_mode_never_acts():
+    script = [Action("key", keys="cmd+t"), Action("answer", text="ok")]
+    host = FakeHost(approve=True)
+    assert _run_mode(script, host, "confirm").outcome == "done"
+    assert len(host.asked) == 1 and len(host.executed) == 1
+
+    host = FakeHost(approve=True)
+    assert _run_mode(script, host, "guide").outcome == "done"
+    assert host.asked[0][1] == "guide" and host.executed == []
+
+
+def test_instant_command_skips_the_model_and_falls_back_when_it_fails():
+    async def host_side(port, text, ok=True):
+        seen = []
+        async with connect(f"ws://127.0.0.1:{port}") as ws:
+            await ws.send(json.dumps({"type": "hello", "token": TOKEN}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                seen.append(msg)
+                match msg["type"]:
+                    case "ready":
+                        await ws.send(json.dumps({"type": "task", "text": text, "frontmost_app": "Safari"}))
+                    case "observe":
+                        await ws.send(json.dumps({"type": "frame", "id": msg["id"], "frontmost_app": "Safari"}))
+                        await ws.send(jpeg())
+                    case "action":
+                        good = ok or msg["action"]["kind"] != "open_app"
+                        await ws.send(json.dumps({"type": "result", "id": msg["id"], "ok": good, "message": "Done." if good else "No application named that."}))
+                    case "done":
+                        break
+        return seen
+
+    seen = _with_server(lambda: host_side(18770, "scroll down"), 18770)
+    assert [m["type"] for m in seen] == ["ready", "action", "done"]  # no observe: the model never ran
+    assert seen[1]["action"] == {"kind": "scroll", "x": 0.5, "y": 0.5, "direction": "down"} and seen[2]["instant"] is True
+
+    seen = _with_server(lambda: host_side(18771, "open YouTube", ok=False), 18771)
+    assert any(m["type"] == "observe" for m in seen) and "instant" not in seen[-1]  # handed to the model
+
+
+def test_done_is_held_back_until_the_model_has_looked_at_the_result():
+    class Recording(MockPolicy):
+        def __init__(self, script):
+            super().__init__(script, delay_s=0)
+            self.results = []
+
+        def record_result(self, result):
+            self.results.append(result)
+
+    def go(script, **kw):
+        policy, host = Recording(script), FakeHost()
+
+        async def inner():
+            ex = ThreadPoolExecutor(1)
+
+            async def model_call(fn, *a):
+                return await asyncio.get_running_loop().run_in_executor(ex, fn, *a)
+
+            metrics = MetricsLog(None)
+            return await run_task("add milk to the list", host, policy, model_call, metrics, asyncio.Event(), **kw), metrics.records
+
+        res, records = asyncio.run(inner())
+        return res, records, policy, host
+
+    click, fix = Action("click", x=0.5, y=0.5), Action("key", keys="return")
+
+    # Acting then reporting done: the report is held, the model is shown the task and the screen again.
+    res, records, policy, host = go([click, Action("answer", text="early"), fix, Action("answer", text="really done")])
+    assert (res.outcome, res.answer, res.steps) == ("done", "really done", 5)  # the fix is checked too
+    assert [a.kind for a in host.executed] == ["click", "key"]
+    held = [r for r in records if "check" in r]
+    assert [r["held_answer"] for r in held] == ["early", "really done"]
+    assert "add milk to the list" in policy.results[1] and policy.results[1].startswith("Not finished yet")
+
+    # Nothing was changed (a question answered from the screen, or after scrolling): no check.
+    res, *_ = go([Action("scroll", x=0.5, y=0.5, direction="down"), Action("answer", text="42")])
+    assert (res.answer, res.steps) == ("42", 2)
+
+    # At most MAX_CHECKS checks, never on the last step, and not at all when turned off.
+    loop_script = [click, Action("answer", text="a"), click, Action("answer", text="b"), click, Action("answer", text="c")]
+    assert go(loop_script)[0].answer == "c"
+    assert go([click, Action("answer", text="a")], max_steps=2)[0].outcome == "done"
+    assert go([click, Action("answer", text="a")], verify=False)[0].steps == 2
