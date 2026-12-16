@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]  # the Mac runs these in the job below
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -29,12 +29,19 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv run --locked pytest -q
 
-  host:
+  # One job for everything on a Mac: GitHub has few of them, and a second job often waits until it is cancelled.
+  mac:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - run: swift build --package-path host
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Engine
+        run: uv run --locked pytest -q
+        working-directory: engine
+      - name: Mac app (build only)
+        if: ${{ !cancelled() }}
+        run: swift build --package-path host
 
   desktop:
     strategy:
