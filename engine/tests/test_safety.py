@@ -16,7 +16,7 @@ from skyfall_engine.actions import Action
         Action("write", text="sudo rm -rf /tmp/x", press_enter=True),
     ],
 )
-def test_risky_actions_ask(action):
+def test_risky_actions_ask(action, mac):
     assert safety.review(action).decision == "ask"
 
 

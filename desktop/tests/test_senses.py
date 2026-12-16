@@ -93,6 +93,9 @@ def test_installed_linux_apps(tmp_path):
 def test_apps_get_the_users_environment(monkeypatch):
     import sys
 
+    if sys.platform == "win32":
+        pytest.skip("about Linux paths, which are joined with a colon")
+
     from skyfall_desktop.platform import linux_common
 
     ours = f"{sys.prefix}/bin"

@@ -75,7 +75,7 @@ def test_write_multiline_and_enter():
     assert (a.kind, a.text, a.press_enter) == ("write", "milk\neggs", True)
 
 
-def test_key_is_normalised():
+def test_key_is_normalised(mac):
     a = holo.parse_action("<tool_call>\n<function=key>\n<parameter=keys>\nCmd + Space\n</parameter>\n</function>\n</tool_call>")
     assert a.keys == "cmd+space"
 

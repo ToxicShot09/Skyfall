@@ -8,7 +8,7 @@ def one(text, **kw):
     return got[0]
 
 
-def test_common_commands():
+def test_common_commands(mac):
     assert one("Scroll down.") == Action("scroll", x=0.5, y=0.5, direction="down", amount=3)
     assert one("scroll up a bit").amount == 1
     assert one("scroll down 6").amount == 6

@@ -253,7 +253,7 @@ def test_loop_runs_a_batch_in_one_step_with_settle_between():
     assert host.settles == 1 and records[0]["n_actions"] == 2 and pol.results[:2] == ["Done.", "Done."]
 
 
-def test_loop_skips_rest_of_batch_after_declined_action():
+def test_loop_skips_rest_of_batch_after_declined_action(mac):
     host = FakeHost(approve=False)
     pol = BatchPolicy([Action("key", keys="cmd+delete"), Action("write", text="x")])
     _run_policy(pol, host)

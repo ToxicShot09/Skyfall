@@ -155,7 +155,8 @@ def test_skyfalls_own_escape_is_told_apart_from_the_users():
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="pynput is not used on a Mac")
 def test_talk_keys_exist_in_pynput():
-    from pynput import keyboard
+    # On Linux pynput cannot be imported without a display to connect to.
+    keyboard = pytest.importorskip("pynput.keyboard", exc_type=ImportError)
 
     from skyfall_desktop.platform.hotkeys import TALK_KEYS
 
