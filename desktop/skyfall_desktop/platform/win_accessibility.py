@@ -21,7 +21,13 @@ class UIAutomation:
     """Belongs to the thread that creates it."""
 
     def __init__(self):
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        try:
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        except OSError as e:
+            # RPC_E_CHANGED_MODE: this thread already uses COM in the other mode (the main thread
+            # does, once comtypes is imported). It is initialised, which is all that is needed.
+            if e.winerror != -2147417850:
+                raise
         comtypes.client.GetModule("UIAutomationCore.dll")
         from comtypes.gen import UIAutomationClient as api
 
