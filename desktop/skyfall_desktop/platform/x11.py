@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 
 from PIL import Image
@@ -17,6 +18,13 @@ from skyfall_desktop.platform.base import ActionFailed, Desktop, KeyEvents, Setu
 from skyfall_desktop.platform.hotkeys import PynputKeys, talk_keys
 
 _BUTTONS = {"left": 1, "middle": 2, "right": 3}
+KEYMAP_SETTLE_S = 0.15  # apps read the keyboard again after it changes, each in its own time
+
+
+def _keysym(char: str) -> int:
+    """The X server's number for a letter."""
+    code = ord(char)
+    return code if 0x20 <= code <= 0x7E or 0xA0 <= code <= 0xFF else 0x01000000 | code
 
 
 class X11Desktop(Desktop):
@@ -26,6 +34,7 @@ class X11Desktop(Desktop):
         self._local = threading.local()  # connections to the X server are used by one thread each
         self._speech = linux_common.Speech()
         self._keys: PynputKeys | None = None
+        self._lent: dict[int, int] = {}  # spare key -> the letter it was given, oldest first
         self._accessibility = None
         self._accessibility_tried = False
         # X11 does not mark input made by a program. The app fills this in from its Actuator.
@@ -43,6 +52,7 @@ class X11Desktop(Desktop):
     def close(self) -> None:
         if self._keys:
             self._keys.stop()
+        self._take_keys_back()
         self._speech.stop()
 
     # -- talking to the X server
@@ -119,8 +129,46 @@ class X11Desktop(Desktop):
                 self._xdotool("click", "--repeat", str(abs(notches)), "--delay", "15", str(forward if notches > 0 else back))
 
     def type_text(self, text: str) -> None:
+        self._lend_keys(text)
         # Through standard input, so the text does not show in the list of running programs.
         self._xdotool("type", "--delay", "8", "--file", "-", stdin=text)
+
+    def _lend_keys(self, text: str) -> None:
+        """Give the letters of `text` that this keyboard does not have a spare key each, and leave them there.
+
+        xdotool does the same for one letter at a time, but takes the key back at once. An app that looks
+        the key up a moment later finds nothing, and the letter is lost.
+        """
+        x = self._x()
+        first = x.display.info.min_keycode
+        rows = x.get_keyboard_mapping(first, x.display.info.max_keycode - first + 1)
+        present = {symbol for row in rows for symbol in row}
+        missing = [symbol for symbol in dict.fromkeys(map(_keysym, text)) if symbol not in present]
+        if not missing:
+            return
+        # The last free key stays free: xdotool needs one for whatever does not fit here.
+        free = [first + n for n, row in enumerate(rows) if not any(row)][:-1]
+        wanted = set(map(_keysym, text))
+        free += [key for key, symbol in self._lent.items() if symbol not in wanted and key not in free]
+        for symbol, key in zip(missing, free, strict=False):
+            x.change_keyboard_mapping(key, [(symbol, symbol)])
+            self._lent.pop(key, None)
+            self._lent[key] = symbol
+        x.sync()
+        time.sleep(KEYMAP_SETTLE_S)
+
+    def _take_keys_back(self) -> None:
+        lent, self._lent = self._lent, {}
+        if not lent:
+            return
+        try:
+            x = self._x()
+            for key, symbol in lent.items():
+                if symbol in x.get_keyboard_mapping(key, 1)[0]:  # still ours
+                    x.change_keyboard_mapping(key, [(0, 0)])
+            x.sync()
+        except Exception as e:  # the session is ending
+            print(f"spare keys not taken back: {type(e).__name__}: {e}", flush=True)
 
     def press(self, mods: list[str], key: str) -> None:
         self._xdotool("key", "+".join([*(keys.MODIFIERS[m].x_name for m in mods), keys.lookup(key).x_name]))

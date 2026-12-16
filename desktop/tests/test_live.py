@@ -39,6 +39,15 @@ class Victim:
             time.sleep(0.05)
         return state
 
+    def settled(self, key, still_for=0.5):
+        """A value once it has stopped changing."""
+        value, since = self.state().get(key), time.monotonic()
+        while time.monotonic() - since < still_for:
+            time.sleep(0.05)
+            if (now := self.state().get(key)) != value:
+                value, since = now, time.monotonic()
+        return value
+
 
 @pytest.fixture(scope="module")
 def desktop(qt):
@@ -97,7 +106,8 @@ def test_scrolls(desktop, victim):
     x, y = victim.state()["page"]
     actuator = Actuator(desktop)
     actuator.perform({"kind": "scroll", "x": x, "y": y, "direction": "down", "amount": 5})
-    down = victim.until(lambda s: s["scrolled"] > 0)["scrolled"]
+    victim.until(lambda s: s["scrolled"] > 0)
+    down = victim.settled("scrolled")  # the notches arrive one by one
     actuator.perform({"kind": "scroll", "x": x, "y": y, "direction": "up", "amount": 2})
     victim.until(lambda s: 0 < s["scrolled"] < down)
 
