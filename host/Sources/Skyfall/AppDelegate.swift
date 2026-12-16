@@ -50,6 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var engineWantsControls = false
     private var pressByName = UserDefaults.standard.bool(forKey: "pressByName")
     private var pressByNameItem: NSMenuItem?
+    /// Background mode: work inside one app's window while the user carries on in another.
+    private var backgroundMode = UserDefaults.standard.bool(forKey: "backgroundMode")
+    private var backgroundItem: NSMenuItem?
+    /// The app a background task is working in. Nil when there is none, or the mode is off.
+    private var backgroundApp: NSRunningApplication?
+    private var backgroundName: String { backgroundApp?.localizedName ?? "the app" }
     private var aborted = false
     private var pendingApproval: Int?
     private var lastEscape = Date.distantPast
@@ -68,6 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installListener()
         hud.show()
         actuator.isAborted = { [weak self] in self?.aborted ?? false }
+        // A background task that opens another app carries on inside that one.
+        actuator.onRetarget = { [weak self] app in
+            guard let self, self.backgroundApp != nil else { return }
+            self.work(in: app)
+            DispatchQueue.main.async { self.hud.setStatus("Working in \(app.localizedName ?? "the app"), in the background") }
+        }
 
         guard checkPermissions() else {
             waitForPermissions()
@@ -143,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             client.onDisconnect = { [weak self] reason in
                 DispatchQueue.main.async {
                     self?.running = false
+                    self?.work(in: nil)
                     self?.hud.setMode(.idle)
                     self?.hud.setStatus("Engine stopped", detail: "\(reason)\nLog: \(EngineProcess.logURL.path)")
                 }
@@ -191,6 +204,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speak.state = speakReplies ? .on : .off
         speakItem = speak
         menu.addItem(speak)
+        let background = NSMenuItem(title: "Work in the Background (Experimental)", action: #selector(toggleBackground), keyEquivalent: "")
+        background.target = self
+        background.state = backgroundMode ? .on : .off
+        background.toolTip = "Skyfall works inside the app that is in front when you give the task, and stays in it. You can switch to another app and carry on: it does not move your pointer or take the keyboard."
+        backgroundItem = background
+        menu.addItem(background)
         let byName = NSMenuItem(title: "Press Controls by Name (Experimental)", action: #selector(togglePressByName), keyEquivalent: "")
         byName.target = self
         byName.state = pressByName ? .on : .off
@@ -273,6 +292,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await self.startEngine()
             await MainActor.run { self.switchingModel = false }
         }
+    }
+
+    @objc private func toggleBackground() {
+        backgroundMode.toggle()
+        UserDefaults.standard.set(backgroundMode, forKey: "backgroundMode")
+        backgroundItem?.state = backgroundMode ? .on : .off
+        if !running {
+            hud.setStatus(backgroundMode ? "Background mode is on" : "Background mode is off", detail: backgroundMode
+                ? "Give a task while the app to work in is in front. Then switch to anything else: Skyfall stays in that app and leaves your pointer and keyboard alone."
+                : idleHint)
+        }
+    }
+
+    /// Point a background task at an app: what it looks at, and where its input goes.
+    private func work(in app: NSRunningApplication?) {
+        backgroundApp = app
+        actuator.backgroundPid = app?.processIdentifier
+        if app == nil { actuator.region = nil }
+    }
+
+    /// Marks are drawn on the screen, so they only make sense when the app being worked in is the one in view.
+    private var marksAreVisible: Bool {
+        guard let app = backgroundApp else { return true }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     }
 
     @objc private func toggleSpeak() {
@@ -478,7 +521,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speaker.stop()
         overlay.clearNotes()  // notes from the last task stay up until the next one starts
         var message: [String: Any] = ["type": "task", "text": text, "mode": mode]
-        if let app = NSWorkspace.shared.frontmostApplication?.localizedName { message["frontmost_app"] = app }
+        let front = NSWorkspace.shared.frontmostApplication
+        if let app = front?.localizedName { message["frontmost_app"] = app }
+        if backgroundMode, let front, front.processIdentifier != getpid() {
+            work(in: front)
+            message["background"] = backgroundName
+            hud.setStatus("Working in \(backgroundName), in the background", detail: text)
+        } else {
+            work(in: nil)
+        }
         engine.send(message)
     }
 
@@ -502,10 +553,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Draw a mark at a spot: an outline of the real control when accessibility knows it, else a ring.
     private func showMark(at spot: CGPoint, text: String, hold: Bool, arrow: Bool = true, seconds: Double = 1.1) {
+        guard marksAreVisible else { return }
         let pointer: CGPoint? = arrow ? CGEvent(source: nil)?.location : nil
         work.async {
             // The lookup can take a moment, so it stays off the main thread.
-            let outline = self.actuator.useAccessibility ? AX.target(at: spot)?.frame : nil
+            let outline = self.actuator.useAccessibility ? AX.target(at: spot, within: self.actuator.backgroundPid)?.frame : nil
             DispatchQueue.main.async {
                 self.overlay.show(at: spot, text: text, hold: hold, outline: outline, arrowFrom: pointer, seconds: seconds)
             }
@@ -530,11 +582,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if running, !hearingSpeech { hud.setActivity(.thinking) }
             Task {
                 do {
+                    if let target = self.backgroundApp {
+                        // Background mode: only that app's window, wherever it is and whatever covers it.
+                        let name = target.localizedName ?? "the app"
+                        let shot = try await Background.settledShot(pid: target.processIdentifier, name: name, targetWidth: self.frameWidth)
+                        self.actuator.region = shot.frame
+                        let controls = self.engineWantsControls && self.actuator.useAccessibility
+                            ? AX.controls(on: shot.frame, pid: target.processIdentifier) : []
+                        self.engine?.sendFrame(id: id, jpeg: shot.jpeg, frontmostApp: name, elements: controls)
+                        return
+                    }
                     let frame = try await self.screen.settledFrame()
                     let app = await MainActor.run { NSWorkspace.shared.frontmostApplication?.localizedName }
                     // Listed straight after the picture is taken, so the two describe the same screen.
                     let controls = self.engineWantsControls && self.actuator.useAccessibility ? AX.controls(on: self.actuator.screenBounds) : []
                     self.engine?.sendFrame(id: id, jpeg: frame.jpeg, frontmostApp: app, elements: controls)
+                } catch let problem as Background.Problem {
+                    await MainActor.run {
+                        self.stopReason = problem.localizedDescription
+                        self.aborted = true
+                    }
+                    self.engine?.send(["type": "abort"])
                 } catch {
                     await MainActor.run { self.hud.setStatus("Screen capture failed", detail: error.localizedDescription) }
                     self.engine?.send(["type": "abort"])
@@ -543,14 +611,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "settle":
             guard let id = m["id"] as? Int else { return }
             Task {
-                _ = try? await self.screen.waitUntilSettled()
+                if self.backgroundApp != nil {
+                    // The window may be covered, so the display's stream says nothing about it. The next picture waits for it to be still.
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                } else {
+                    _ = try? await self.screen.waitUntilSettled()
+                }
                 self.engine?.send(["type": "settled", "id": id])
             }
         case "inspect":
             guard let id = m["id"] as? Int, let x = (m["x"] as? NSNumber)?.doubleValue, let y = (m["y"] as? NSNumber)?.doubleValue else { return }
             work.async {
                 var reply: [String: Any] = ["type": "element", "id": id]
-                if self.actuator.useAccessibility, let target = AX.target(at: self.actuator.screenPoint(x: x, y: y)) {
+                if self.actuator.useAccessibility, let target = AX.target(at: self.actuator.screenPoint(x: x, y: y), within: self.actuator.backgroundPid) {
                     reply["role"] = AX.plainRole(target.role, secure: target.secure)
                     reply["label"] = target.label
                 }
@@ -572,6 +645,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let extra = action["extra"] as? [String: Any]
                 let place = (extra?["box"] as? [NSNumber])?.map(\.doubleValue) ?? []
                 let number = (extra?["n"] as? Int) ?? 1
+                if !marksAreVisible {
+                    engine?.send(["type": "result", "id": id, "ok": false, "message": "Notes cannot be shown while \(backgroundName) is in the background, because the user is looking at another app. Put what you wanted to say in your answer instead."])
+                    return
+                }
                 if let spot, place.count == 4, let text = action["text"] as? String {
                     let origin = actuator.screenPoint(x: place[0], y: place[1])
                     let far = actuator.screenPoint(x: min(place[0] + place[2], 1), y: place[1])
@@ -584,6 +661,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if (action["kind"] as? String) == "point" {
                 // Pointing only draws: outline the real control, with an arrow from the pointer, and leave it up.
+                if !marksAreVisible {
+                    engine?.send(["type": "result", "id": id, "ok": false, "message": "Nothing can be pointed at while \(backgroundName) is in the background, because the user is looking at another app. Describe where it is in your answer instead."])
+                    return
+                }
                 if let spot {
                     let label = (action["text"] as? String) ?? (action["element"] as? String) ?? ""
                     showMark(at: spot, text: label, hold: false, seconds: 12)
@@ -636,6 +717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "done":
             running = false
             pendingApproval = nil
+            work(in: nil)
             hud.setMode(.idle)
             let outcome = m["outcome"] as? String ?? ""
             let stepCount = m["steps"] as? Int ?? 0
@@ -663,7 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     hud.reveal()
                     hud.showAnswer([answer, record].filter { !$0.isEmpty }.joined(separator: "\n\n"), title: "Done", detail: detail)
                 }
-            case "aborted": hud.setStatus(stopReason.map { "Stopped: \($0.lowercased())" } ?? "Stopped", detail: detail)
+            case "aborted": hud.setStatus(stopReason.map { "Stopped: \($0.prefix(1).lowercased() + $0.dropFirst())" } ?? "Stopped", detail: detail)
             default:
                 if answer.isEmpty, record.isEmpty { hud.setStatus("Could not finish", detail: detail) } else {
                     hud.showAnswer([answer, record].filter { !$0.isEmpty }.joined(separator: "\n\n"), title: "Could not finish", detail: detail)

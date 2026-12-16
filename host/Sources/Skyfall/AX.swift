@@ -112,12 +112,14 @@ enum AX {
     }
 
     /// The control at a screen point (global coordinates, top-left origin), or nil if accessibility has nothing there.
-    static func target(at p: CGPoint) -> AXTarget? {
-        var element = hit(AXUIElementCreateSystemWide(), p)
-        var pid: pid_t = 0
-        if let e = element { AXUIElementGetPid(e, &pid) }
+    ///
+    /// `within`: look in this app only, whatever is in front of it at that point (background mode).
+    static func target(at p: CGPoint, within app: pid_t? = nil) -> AXTarget? {
+        var element = hit(app.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide(), p)
+        var pid: pid_t = app ?? 0
+        if app == nil, let e = element { AXUIElementGetPid(e, &pid) }
         // Skyfall's own window is hidden from the screenshot, so the model may aim at what is under it.
-        if element == nil || pid == getpid() {
+        if app == nil, element == nil || pid == getpid() {
             guard let owner = topmostOtherApp(at: p) else { return nil }
             element = hit(AXUIElementCreateApplication(owner), p)
             pid = owner
@@ -157,9 +159,11 @@ enum AX {
     /// Places are fractions of `screen` (global coordinates, top-left origin). The walk stops at
     /// `limit` controls or after `seconds`, whichever comes first: a web page can hold thousands
     /// of nodes, and each one is a round trip to the other app.
-    static func controls(on screen: CGRect, limit: Int = 80, seconds: Double = 0.3) -> [[String: Any]] {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { return [] }
-        let root = AXUIElementCreateApplication(app.processIdentifier)
+    ///
+    /// `pid`: the app to list, when it is not the frontmost one (background mode).
+    static func controls(on screen: CGRect, pid: pid_t? = nil, limit: Int = 80, seconds: Double = 0.3) -> [[String: Any]] {
+        guard let owner = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, owner != getpid() else { return [] }
+        let root = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(root, 0.25)
         func element(_ from: AXUIElement, _ attribute: String) -> AXUIElement? {
             var value: CFTypeRef?
@@ -258,6 +262,33 @@ enum AX {
         // A press that opens a menu or dialog can time out even though it worked. Clicking again
         // on top of it would undo a toggle, so treat that as done.
         return result == .success || result == .cannotComplete
+    }
+
+    /// The element with keyboard focus inside one app, whether or not that app is in front.
+    static func focusedElement(in pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    /// What a text element is and holds, or nil if it does not take text.
+    static func field(_ element: AXUIElement) -> (singleLine: Bool, secure: Bool, text: String)? {
+        guard let role = string(element, kAXRoleAttribute as String), textRoles.contains(role) else { return nil }
+        let secure = (string(element, kAXSubroleAttribute as String) ?? "") == "AXSecureTextField"
+        return (role != "AXTextArea", secure, secure ? "" : (string(element, kAXValueAttribute as String) ?? ""))
+    }
+
+    /// Put text into a field directly, without key presses: at the cursor, or in place of everything.
+    /// Returns whether the field then holds the text, since some apps accept the request and ignore it.
+    static func insert(_ text: String, into element: AXUIElement, replacing: Bool) -> Bool {
+        AXUIElementSetMessagingTimeout(element, 1.0)
+        let attribute = replacing ? kAXValueAttribute : kAXSelectedTextAttribute
+        guard AXUIElementSetAttributeValue(element, attribute as CFString, text as CFString) == .success else { return false }
+        guard let now = string(element, kAXValueAttribute as String) else { return false }
+        return replacing ? now == text : now.contains(text)
     }
 
     /// Put the keyboard focus in a field, and confirm it took.

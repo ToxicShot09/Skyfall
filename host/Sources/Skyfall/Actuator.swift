@@ -14,11 +14,13 @@ final class Actuator {
         case missing(String)
         case cannotCreateEvent
         case noSuchApp(String)
+        case notInBackground(String)
         var errorDescription: String? {
             switch self {
             case .unknownKey(let k): return "Unknown key “\(k)”."
             case .missing(let f): return "The action is missing “\(f)”."
             case .noSuchApp(let n): return "No application named “\(n)” was found."
+            case .notInBackground(let what): return "\(what) is not possible while working in the background. Find another way, or call answer and say so."
             case .cannotCreateEvent: return "Could not create an input event. Check the Accessibility permission."
             }
         }
@@ -36,6 +38,15 @@ final class Actuator {
     /// Set SKYFALL_AX=0 to always use the real mouse.
     var useAccessibility = ProcessInfo.processInfo.environment["SKYFALL_AX"] != "0"
     private var lastAXPoint: CGPoint?
+    /// Background mode: act inside this app only. Input events go to it alone, so the pointer
+    /// does not move and whatever the user is typing into keeps the keyboard.
+    var backgroundPid: pid_t?
+    /// Background mode: the window that fractions are measured against, in place of the display.
+    var region: CGRect?
+    /// Called when a background task opens another app or a page, so the task can follow it there.
+    var onRetarget: ((NSRunningApplication) -> Void)?
+    /// The field last focused in the background, for apps that do not report their focus.
+    private var backgroundField: AXUIElement?
     /// The field Skyfall last typed into, so a second run of typing there adds to the first.
     private var lastTyped: AXUIElement?
     /// Roles that certainly do not take typed text. Anything else gets the benefit of the doubt,
@@ -80,7 +91,7 @@ final class Actuator {
         )
     }
 
-    private var bounds: CGRect { CGDisplayBounds(CGMainDisplayID()) }
+    private var bounds: CGRect { region ?? CGDisplayBounds(CGMainDisplayID()) }
 
     func perform(_ a: [String: Any]) throws -> String {
         guard let kind = a["kind"] as? String else { throw ActuatorError.missing("kind") }
@@ -90,6 +101,9 @@ final class Actuator {
             let right = (a["button"] as? String) == "right"
             let count = (a["count"] as? Int) ?? 1
             let text = (a["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if let pid = backgroundPid {
+                return try clickInBackground(at: p, right: right, count: count, text: text, enter: (a["press_enter"] as? Bool) == true, in: pid)
+            }
             var did = "Clicked"
             lastTyped = nil  // a click may move the focus, so the next typing starts afresh
             if let how = pressWithoutPointer(at: p, right: right, count: count, wantsText: text != nil) {
@@ -108,6 +122,15 @@ final class Actuator {
             return "\(did)."
         case "open_app":
             guard let name = a["text"] as? String, !name.isEmpty, !name.contains("/") else { throw ActuatorError.missing("an application name") }
+            if backgroundPid != nil {
+                try openInBackground(["-a", name], missing: .noSuchApp(name))
+                usleep(600_000)
+                let wanted = name.lowercased()
+                if let app = NSWorkspace.shared.runningApplications.first(where: { $0.activationPolicy == .regular && $0.localizedName?.lowercased() == wanted }) {
+                    onRetarget?(app)
+                }
+                return "Opened \(name) in the background. You are now working in its window."
+            }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-a", name]
@@ -120,11 +143,20 @@ final class Actuator {
             guard let raw = a["text"] as? String, let url = URL(string: raw),
                   let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http"
             else { throw ActuatorError.missing("an http(s) address") }
+            if backgroundPid != nil {
+                try openInBackground([raw], missing: .missing("a browser to open the address"))
+                usleep(600_000)
+                if let browser = NSWorkspace.shared.urlForApplication(toOpen: url),
+                   let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL == browser.standardizedFileURL }) {
+                    onRetarget?(app)
+                }
+                return "Opened \(raw) in the background. You are now working in the browser's window."
+            }
             guard NSWorkspace.shared.open(url) else { throw ActuatorError.missing("a browser to open the address") }
             return "Opened \(raw)."
         case "write":
             guard let text = a["text"] as? String else { throw ActuatorError.missing("text") }
-            let note = try typeIntoFocus(text)
+            let note = try backgroundPid.map { try typeInBackground(text, in: $0) } ?? typeIntoFocus(text)
             if (a["press_enter"] as? Bool) == true { try press("return") }
             return "Typed.\(note)"
         case "key":
@@ -136,6 +168,7 @@ final class Actuator {
             try scroll(at: p, direction: (a["direction"] as? String) ?? "down", amount: (a["amount"] as? Int) ?? 3)
             return "Scrolled."
         case "drag":
+            if backgroundPid != nil { throw ActuatorError.notInBackground("Dragging") }
             try drag(from: try point(a, "x", "y"), to: try point(a, "x2", "y2"))
             return "Dragged."
         case "wait":
@@ -152,6 +185,63 @@ final class Actuator {
 
     /// The display that fractions are measured against (global coordinates, top-left origin).
     var screenBounds: CGRect { bounds }
+
+    // MARK: background mode
+
+    private func clickInBackground(at p: CGPoint, right: Bool, count: Int, text: String?, enter: Bool, in pid: pid_t) throws -> String {
+        guard !right, count == 1 else { throw ActuatorError.notInBackground(right ? "A right-click" : "A double-click") }
+        let target = useAccessibility ? AX.target(at: p, within: pid) : nil
+        var did: String
+        if let target, target.editable {
+            _ = AX.focus(target)  // may be refused while the app is not in front; the text is put in directly anyway
+            backgroundField = target.element
+            lastTyped = nil
+            did = "Focused the \(target.summary) in the background"
+        } else if let target, target.pressable, text == nil, AX.press(target) {
+            return "Pressed the \(target.summary) in the background."
+        } else {
+            // Nothing accessibility can press: send the click to the app alone and let the next picture show the result.
+            try click(at: p, right: false, count: 1)
+            backgroundField = nil
+            did = "Clicked in the background (sent to the app only; the next screenshot shows whether it took)"
+        }
+        guard let text else { return "\(did)." }
+        usleep(120_000)
+        if isAborted() { return "\(did). Typing was stopped by the user." }
+        let note = try typeInBackground(text, in: pid)
+        if enter { try press("return") }
+        return "\(did) and typed.\(note)"
+    }
+
+    /// Put text into the app's focused field without key presses where it allows that, since
+    /// key presses sent to an app that is not in front are the first thing apps ignore.
+    private func typeInBackground(_ text: String, in pid: pid_t) throws -> String {
+        let element = useAccessibility ? (AX.focusedElement(in: pid).flatMap { AX.field($0) != nil ? $0 : nil } ?? backgroundField) : nil
+        guard let element, let field = AX.field(element) else {
+            try type(text)
+            return " Warning: no text field seemed to have focus in the app, so the text may have gone nowhere. Check the screenshot; if it is not there, use click_and_write on the field."
+        }
+        let sameField = lastTyped.map { CFEqual($0, element) } ?? false
+        let replacing = field.singleLine && !field.text.isEmpty && !sameField
+        // Tabs and line breaks need real key presses to do their job, and a password field cannot be read back.
+        let direct = !field.secure && !text.contains("\n") && !text.contains("\t") && AX.insert(text, into: element, replacing: replacing)
+        if !direct {
+            if replacing { try press("cmd+a"); usleep(60_000) }
+            try type(text)
+        }
+        lastTyped = element
+        return replacing ? " The field's earlier text “\(String(field.text.prefix(60)))” was replaced." : ""
+    }
+
+    private func openInBackground(_ arguments: [String], missing: ActuatorError) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-g"] + arguments  // -g: do not bring it to the front
+        p.standardError = Pipe()
+        try p.run()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 { throw missing }
+    }
 
     /// Try to do a plain left click through accessibility. Returns what was done, or nil to use the mouse.
     private func pressWithoutPointer(at p: CGPoint, right: Bool, count: Int, wantsText: Bool) -> String? {
@@ -182,7 +272,11 @@ final class Actuator {
         guard let event else { throw ActuatorError.cannotCreateEvent }
         event.setIntegerValueField(.eventSourceUserData, value: Actuator.eventTag)
         lastPost = Date()
-        event.post(tap: .cghidEventTap)
+        if let pid = backgroundPid {
+            event.postToPid(pid)  // to that app only: the pointer and the frontmost app are untouched
+        } else {
+            event.post(tap: .cghidEventTap)
+        }
     }
 
     private func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton, clickState: Int64 = 1) throws {

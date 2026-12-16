@@ -6,7 +6,8 @@ followed by one binary message holding the JPEG bytes.
 
 Host -> engine
     hello     {token}
-    task      {text, mode, frontmost_app}  mode: auto|confirm|guide (see loop.run_task)
+    task      {text, mode, frontmost_app, background?}  mode: auto|confirm|guide (see loop.run_task);
+              background: name of the one app to work in while the user uses others
     frame     {id, frontmost_app, elements?}  then binary JPEG; elements: [{role, label, x, y, w, h}] (see elements.py)
     result    {id, ok, message}
     settled   {id}
@@ -64,6 +65,19 @@ APPROVAL_TIMEOUT_S = 120
 INSPECT_TIMEOUT_S = 1.5
 HISTORY_TURNS, HISTORY_ANSWER_CHARS = 4, 700  # earlier tasks the model is reminded of
 LISTEN_HOLD_TIMEOUT_S = 45  # never stay paused forever if the host goes quiet
+
+
+
+def background_hint(app: str) -> str:
+    """What the model must know when it works inside one app while the user is using another."""
+    if not app:
+        return ""
+    return (
+        f"You are working only inside the {app} window, in the background, while the user does other things. "
+        "The picture shows just that window. Shortcuts that belong to the whole system, such as Spotlight "
+        "(cmd+space) or switching apps, do not work here: call open_app or open_url to go to another app or page. "
+        "Dragging, right-clicking and double-clicking are not available.\n\n"
+    )
 
 
 class Aborted(Exception):
@@ -196,7 +210,8 @@ class Session:
         match msg.get("type"):
             case "task":
                 mode = msg.get("mode") if msg.get("mode") in ("auto", "confirm", "guide") else "auto"
-                await self._start_task(str(msg.get("text", "")).strip(), mode, msg.get("frontmost_app"))
+                background = str(msg.get("background") or "").strip()[:60]
+                await self._start_task(str(msg.get("text", "")).strip(), mode, msg.get("frontmost_app"), background)
             case "frame" | "audio":
                 self._frame_header = msg
             case "listen":
@@ -261,7 +276,7 @@ class Session:
             if not fut.done():
                 fut.set_exception(Aborted())
 
-    def _context(self) -> str:
+    def _context(self) -> str:  # see also background_hint
         """Earlier tasks and their results, so a follow-up like "now summarise it" makes sense."""
         if not self.history:
             return ""
@@ -274,7 +289,7 @@ class Session:
         self.history.append((task[:300], " ".join(result.split())[:HISTORY_ANSWER_CHARS] or "Done."))
         del self.history[:-HISTORY_TURNS]
 
-    async def _start_task(self, text: str, mode: str = "auto", frontmost_app: str | None = None) -> None:
+    async def _start_task(self, text: str, mode: str = "auto", frontmost_app: str | None = None, background: str = "") -> None:
         if not text:
             return
         if self.task and not self.task.done():
@@ -284,7 +299,7 @@ class Session:
         self._clear_to_act.set()
         while not self.guidance.empty():
             self.guidance.get_nowait()
-        self.task = asyncio.create_task(self._run(text, mode, frontmost_app))
+        self.task = asyncio.create_task(self._run(text, mode, frontmost_app, background))
 
     async def _instant(self, text: str, frontmost_app: str | None, metrics: MetricsLog) -> bool:
         """Run `text` without the model if it is a simple command. False means: let the model handle it."""
@@ -316,7 +331,7 @@ class Session:
         await self.send("done", outcome="done", answer="", steps=len(ran), step_latency={}, instant=True)
         return True
 
-    async def _run(self, text: str, mode: str = "auto", frontmost_app: str | None = None) -> None:
+    async def _run(self, text: str, mode: str = "auto", frontmost_app: str | None = None, background: str = "") -> None:
         path = self.metrics_dir / "steps.jsonl" if self.metrics_dir else None
         metrics = MetricsLog(path)
         try:
@@ -324,7 +339,7 @@ class Session:
                 await self.send("status", phase="idle", text="")
                 return
             result = await run_task(
-                text, self, self.policy, self.model_call, metrics, self.abort, self.guidance, context=self._context(), mode=mode
+                text, self, self.policy, self.model_call, metrics, self.abort, self.guidance, context=background_hint(background) + self._context(), mode=mode
             )
             self._remember(text, result.answer if result.outcome == "done" else f"Not finished ({result.outcome}). {result.answer}")
             await self.send(

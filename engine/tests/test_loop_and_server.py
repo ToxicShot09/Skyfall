@@ -686,3 +686,34 @@ def test_scrolling_that_finds_nothing_is_called_out_and_then_stopped():
 
     res = asyncio.run(long_read())
     assert res.answer == "read it all" and len(policy.told) == 2 and all("times in a row" in t for t in policy.told)
+
+
+def test_a_background_task_tells_the_model_which_window_it_is_in(monkeypatch):
+    from skyfall_engine.policy import MockPolicy
+
+    told = []
+    plain = MockPolicy.reset
+    monkeypatch.setattr(MockPolicy, "reset", lambda self, task: (told.append(task), plain(self, task))[1])
+
+    async def host_side(port, extra):
+        async with connect(f"ws://127.0.0.1:{port}") as ws:
+            await ws.send(json.dumps({"type": "hello", "token": TOKEN}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                match msg["type"]:
+                    case "ready":
+                        await ws.send(json.dumps({"type": "task", "text": "tidy up this page", "frontmost_app": "Safari"} | extra))
+                    case "observe":
+                        await ws.send(json.dumps({"type": "frame", "id": msg["id"], "frontmost_app": "Safari"}))
+                        await ws.send(jpeg())
+                    case "action":
+                        await ws.send(json.dumps({"type": "result", "id": msg["id"], "ok": True, "message": "Done."}))
+                    case "settle":
+                        await ws.send(json.dumps({"type": "settled", "id": msg["id"]}))
+                    case "done":
+                        break
+
+    _with_server(lambda: host_side(18780, {"background": "Safari"}), 18780)
+    _with_server(lambda: host_side(18781, {}), 18781)
+    assert told[0].startswith("You are working only inside the Safari window") and told[0].endswith("tidy up this page")
+    assert "open_app" in told[0] and told[1] == "tidy up this page"
