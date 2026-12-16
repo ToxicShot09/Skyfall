@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skyfall: AI that uses your computer, on your computer</title>
+<meta name="description" content="Say or type a task. Skyfall looks at your screen, then clicks and types until it is done. The model runs on your own Mac, Windows or Linux computer.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Skyfall: AI that uses your computer, on your computer">
+<meta property="og:description" content="It looks at your screen, clicks and types for you, and nothing on your screen leaves your computer.">
+<meta property="og:url" content="https://skyfall-silk.vercel.app/">
+<meta property="og:image" content="https://skyfall-silk.vercel.app/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#121214">
+<link rel="canonical" href="https://skyfall-silk.vercel.app/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#top">Skip to content</a>
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="logo" href="#top"><svg class="mark" id="navmark" viewBox="-50 -50 100 100" aria-hidden="true"></svg>Skyfall</a>
+    <nav id="menu" aria-label="Main">
+      <a href="#states">How it works</a><a href="#private">Privacy</a><a href="#control">Control</a><a href="#commands">Commands</a><a href="#questions">Questions</a>
+    </nav>
+    <a class="btn" href="#get">Get Skyfall</a>
+    <button class="burger" id="burger" type="button" aria-expanded="false" aria-controls="menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg></button>
+  </div>
+</header>
+
+<main>
+<section class="hero" id="top">
+  <div class="wrap">
+    <div class="intro">
+      <div><h1>AI that uses your computer, <br>on your computer</h1><p class="note">Free and open source, for Mac, Windows and Linux with 16 GB of memory.</p></div>
+      <div class="side">
+        <p class="lead">Say or type a task. Skyfall looks at your screen, then clicks and types until it is done. The model runs on your own machine.</p>
+        <div class="acts"><a class="btn" href="#get">Get Skyfall</a><a class="btn line" href="#states">See how it works</a></div>
+      </div>
+    </div>
+    <div class="stage" id="stage" role="group" aria-label="A working demo of Skyfall answering an email">
+      <div class="win" id="mail">
+        <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="inbox" aria-hidden="true">
+          <p class="on"><b>Ruth Adeyemi</b><span>Thursday’s call</span></p>
+          <p><b>Library</b><span>Two books are due back</span></p>
+          <p><b>Tom Hale</b><span>Photos from the weekend</span></p>
+          <p><b>City Water</b><span>Your meter reading</span></p>
+        </div>
+        <div class="read">
+          <h2>Thursday’s call</h2>
+          <p class="from">Ruth Adeyemi</p>
+          <p>Hi, could we move our call to Thursday at ten? Let me know if that works for you.</p>
+          <div class="reply" id="reply"><p id="typed"></p><span class="send" id="send">Send</span></div>
+          <p class="sent" id="sent">Sent to Ruth</p>
+        </div>
+      </div>
+      <div class="edge" id="edge" aria-hidden="true"></div>
+      <div class="hit" id="hit" aria-hidden="true"><svg class="mark" viewBox="-50 -50 100 100"></svg><span></span></div>
+      <div class="panel" id="demo"></div>
+    </div>
+  </div>
+</section>
+
+<section class="states" id="states">
+  <div class="wrap">
+    <h2>One small window shows what it is doing</h2>
+    <div class="pick"><div class="seg" id="seg" role="group" aria-label="Moments in a task"></div><button class="round" id="tour" type="button" aria-label="Pause the tour"></button></div>
+    <div class="show" id="show">
+      <svg class="mark big" id="big" viewBox="-42.1 -42.1 84.2 84.2" aria-hidden="true"></svg>
+      <div class="tell"><h3 id="st"></h3><p id="sp"></p></div>
+      <div class="slot"><div class="panel" id="live"></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="private" id="private">
+  <div class="wrap">
+    <h2>Nothing on your screen leaves your computer</h2>
+    <p class="lead">Cloud assistants send pictures of your screen to a server. Skyfall gives them to a model in your own memory.</p>
+    <div class="flow">
+      <div class="machine">
+        <p class="tag">Your computer</p>
+        <ol>
+          <li><div class="pic"><svg viewBox="0 0 96 64" aria-hidden="true"><rect x="2" y="2" width="92" height="60" rx="8"/><path d="M2 16h92M30 16v46M42 30h40M42 40h28"/></svg></div><h3>It looks</h3><p>One picture of your screen for each step.</p></li>
+          <li><div class="pic"><svg class="mark" data-m="thinking" viewBox="-50 -50 100 100" aria-hidden="true"></svg></div><h3>It picks one action</h3><p>The model decides, about 3.7 seconds a step on a base M5 Mac.</p></li>
+          <li><div class="pic"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M4 8v42l11-10 8 17 7-3-8-17h15z" class="full"/></svg></div><h3>It clicks or types</h3><p>Then it looks again, until the task is done.</p></li>
+        </ol>
+      </div>
+      <div class="cut" aria-hidden="true"></div>
+      <div class="net"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="26"/><path d="M6 32h52M32 6c10 8 10 44 0 52M32 6c-10 8-10 44 0 52"/></svg><h3>The internet</h3><p>Used to download the models, about 5 GB.</p></div>
+    </div>
+    <ul class="facts">
+      <li><b>Your voice stays too.</b> Speech is turned into text on your computer.</li>
+      <li><b>You can read its log.</b> It keeps each step and answer, and never a screenshot.</li>
+      <li><b>You can read its code.</b> All of it is open, under the Apache 2.0 licence.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="control" id="control">
+  <div class="wrap">
+    <h2>You decide how much it does</h2>
+    <p class="lead">Here is one task, done three ways. In each of them, pressing anything that says send, delete or buy needs your OK.</p>
+    <ul class="modes" id="modes"></ul>
+    <ul class="facts">
+      <li><b>Press Esc twice to stop.</b> It works from any app on Mac and Windows. On Linux it depends on your desktop.</li>
+      <li><b>Password managers are off limits.</b> Skyfall refuses to open them or act inside them.</li>
+      <li><b>The check can miss things.</b> It reads what the model says it will do, so stay nearby while it works.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="commands" id="commands">
+  <div class="wrap">
+    <h2>Short commands run in milliseconds</h2>
+    <p class="lead">Skyfall knows these without asking the model. Say them or type them. Here, press one.</p>
+    <div class="try">
+      <div class="win web" id="web" aria-live="polite">
+        <div class="tabs" id="tabs"></div>
+        <div class="find"><span id="find"></span></div>
+        <div class="page"><div id="page"></div></div>
+      </div>
+      <div class="say">
+        <div class="cmds" id="cmds"></div>
+        <p class="lead">Everything else goes to the model. A task on a page or two usually finishes. One that crosses many pages often does not yet.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="questions" id="questions">
+  <div class="wrap">
+    <h2>Questions before you install</h2>
+    <dl>
+      <div><dt>What does it cost?</dt><dd>Nothing. Skyfall is free, and so are the models it uses. There is no account to make.</dd></div>
+      <div><dt>Which models does it use?</dt><dd>Qwen3.5 4B on a Mac and Holo3.1 4B on Windows and Linux. Parakeet turns speech into text.</dd></div>
+      <div><dt>What can go wrong?</dt><dd>It can press the wrong thing, and text on a page can mislead it. Close sensitive accounts before you give it a task.</dd></div>
+      <div><dt>Why does my Mac ask for two permissions?</dt><dd>Screen Recording lets it see your screen. Accessibility lets it click and type.</dd></div>
+      <div><dt>Will it take over my mouse?</dt><dd>On a Mac your pointer mostly stays where you left it. On Windows and Linux you will see it move.</dd></div>
+      <div><dt>How finished is it?</dt><dd>It is early. The Mac version works from start to finish. Windows and Linux are new and need testers.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="get" id="get">
+  <div class="wrap">
+    <h2>Get Skyfall for your computer</h2>
+    <div class="pick"><div class="seg" id="os" role="group" aria-label="Your system"></div></div>
+    <div class="grab">
+      <div class="shot"><img id="osimg" src="img/mac.webp" width="800" height="288" alt="The Skyfall window, ready for a task"></div>
+      <div class="how">
+        <h3 id="ost">Paste this into Terminal</h3>
+        <div class="code"><code id="cmd">curl -fsSL https://raw.githubusercontent.com/ToxicShot09/skyfall/main/install.sh | bash</code><button class="btn" id="copy" type="button">Copy command</button></div>
+        <p id="osp"></p>
+        <dl class="keys" id="keys"></dl>
+      </div>
+    </div>
+  </div>
+  <footer>
+    <div class="wrap"><span class="logo"><svg class="mark" data-m="still" viewBox="-50 -50 100 100" aria-hidden="true"></svg>Skyfall</span>
+    <a href="https://github.com/ToxicShot09/skyfall">Source code</a><a href="https://github.com/ToxicShot09/skyfall/issues">Report a problem</a><a href="https://github.com/ToxicShot09/skyfall/blob/main/LICENSE">Apache 2.0 licence</a></div>
+  </footer>
+</section>
+</main>
+<script src="site.js"></script>
+</body>
+</html>
