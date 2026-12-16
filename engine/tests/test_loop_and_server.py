@@ -717,3 +717,22 @@ def test_a_background_task_tells_the_model_which_window_it_is_in(monkeypatch):
     _with_server(lambda: host_side(18781, {}), 18781)
     assert told[0].startswith("You are working only inside the Safari window") and told[0].endswith("tidy up this page")
     assert "open_app" in told[0] and told[1] == "tidy up this page"
+
+
+def test_notes_aimed_at_one_spot_or_written_over_and_over_do_not_pile_up():
+    """From a real run: five notes all pointing at the middle of the screen, rewritten for four steps."""
+    host = FakeHost()
+    script = [
+        Action("note", x=0.5, y=0.5, element="the screen", text="This is the main area."),
+        Action("note", x=0.51, y=0.5, element="the sidebar", text="This is the file list."),  # same spot, new words
+        Action("note", x=0.1, y=0.4, element="the sidebar", text="This is the file list."),  # aimed properly this time
+        Action("note", x=0.5, y=0.5, element="the screen", text="This is the main area."),
+        Action("note", x=0.5, y=0.5, element="the screen", text="This is the main area."),
+        Action("note", x=0.9, y=0.9, element="never reached", text="Never written."),
+    ]
+    res, records = run(script, host)
+    assert [a.extra["n"] for a in host.executed] == [1, 2]  # the second and the repeats were not drawn
+    assert "note 1 already points at that spot" in records[1]["results"][0]
+    assert records[2]["note_at"] == [[0.1, 0.4]] and records[-2]["stopped"] == "repeating notes"
+    assert (res.outcome, res.steps) == ("done", 5)  # ended for the model after two replies of repeats
+    assert res.answer == "I wrote these notes on the screen:\n1. This is the main area.\n2. This is the file list."

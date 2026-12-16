@@ -192,7 +192,7 @@ def build_tools(os: platforms.OSProfile) -> list[dict]:
         ),
         _tool(
             "note",
-            "Write a short note on the screen beside something, to explain it to the user. Notes stay up, so call it once for each thing",
+            "Write a short note on the screen beside one particular thing, to explain it to the user; x and y are where that thing is. Notes stay up, so call it once for each thing",
             {
                 "element": _ELEMENT,
                 "x": _X,
@@ -216,7 +216,7 @@ def build_system_prompt(os: platforms.OSProfile) -> str:
         f"To launch or switch to an app, call open_app instead of using {os.launcher}. To visit a website, call open_url. "
         "To type into a field that is not focused, call click_and_write. "
         "When the user asks where something is or how to find it, call point to highlight it instead of clicking it. "
-        "When the user asks you to explain, label or annotate things on the screen, call note for each one, then answer. "
+        "When the user asks you to label or annotate things on the screen, or to explain them with notes, call note once for each thing, giving the x and y of that thing itself, then answer. To summarise or describe the screen, just answer in words. "
         "Before each function call, state your reasoning in one short sentence of at most 15 words. "
         "A page often continues below the screen: to report on a whole page, scroll to its end first. "
         "You only see the latest screenshot: the note in each scroll call is all you keep from earlier screens. "

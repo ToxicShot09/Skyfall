@@ -51,6 +51,8 @@ REPEAT_WARN, REPEAT_BLOCK = 2, 4  # identical actions in a row before the model 
 WRAP_UP_AT = 3  # steps from the limit at which the model is told to finish
 SCROLL_HINTS = (6, 10)  # scrolls in a row at which the model is told to stop and think
 MAX_SCROLL_HINTS = 2  # warnings for hitting the end or doubling back; the next one ends the task
+NOTE_APART = 0.03  # two notes closer than this, as a share of the screen, point at the same spot
+MAX_IDLE_NOTE_STEPS = 2  # replies in a row that only repeat notes before the task is ended for the model
 MAX_CHECKS = 2  # times per task the model is made to look again before its "done" is accepted
 _CHANGES = ("click", "write", "key", "drag", "open_app", "open_url")  # actions that can alter something
 
@@ -168,6 +170,9 @@ async def run_task(
     last_change: Action | None = None
     note_boxes: list[annotate.Box] = []  # where this task's notes are, so they do not overlap
     notes_written: set[str] = set()
+    note_anchors: list[tuple[float, float]] = []  # what each note points at
+    note_texts: list[str] = []
+    idle_note_steps = 0  # replies in a row that only asked for notes and got none drawn
     checks = 0
     scrolls: list[str] = []  # directions scrolled since the last action of any other kind
     scroll_hints, hinted_turns = 0, 0
@@ -215,6 +220,7 @@ async def run_task(
         results: list[str] = []
         stopped = False
         targets: list[str] = []
+        note_spots: list[list[float]] = []  # where this reply's notes point, for the log
 
         async def run_one(action: Action) -> None:
             nonlocal stopped, last_sig, repeats, unchecked, last_change, scrolled_last_step, scroll_hints, hinted_turns
@@ -230,7 +236,19 @@ async def run_task(
                 if written in notes_written:
                     results.append("That note is already on the screen; you cannot see your notes in screenshots. If every note is written, call answer.")
                     return
+                # A model that cannot tell where things are gives every note the same spot, and the
+                # notes then pile up around one point that means nothing.
+                same = next((i for i, (ax, ay) in enumerate(note_anchors, 1) if abs(ax - action.x) < NOTE_APART and abs(ay - action.y) < NOTE_APART), None)
+                if same is not None:
+                    results.append(
+                        f"Not written: note {same} already points at that spot. Give the x and y of the thing this note is about, "
+                        "which is a different place for each note. If it is not one particular thing on the screen, put it in your answer instead."
+                    )
+                    return
                 notes_written.add(written)
+                note_anchors.append((action.x, action.y))
+                note_texts.append(action.text or "")
+                note_spots.append([round(action.x, 3), round(action.y, 3)])
                 # The model says what to write and about what; a clear place for it is found here.
                 box = annotate.place(obs.frame, (action.x, action.y), action.text or "", note_boxes)
                 note_boxes.append(box)
@@ -375,7 +393,18 @@ async def run_task(
         if targets:
             timer.set(targets=targets)
         timer.set(results=[r[:160] for r in results])
+        if note_spots:
+            timer.set(note_at=note_spots)
         timer.mark("executed")
+        # Small models keep rewriting notes they cannot see. Told once, they often do it again,
+        # so the second such reply in a row ends the task with the notes that are up.
+        only_notes = bool(out.actions) and all(a.kind == "note" for a in out.actions)
+        idle_note_steps = idle_note_steps + 1 if only_notes and not note_spots else 0
+        if idle_note_steps >= MAX_IDLE_NOTE_STEPS:
+            timer.set(stopped="repeating notes")
+            metrics.write(timer.record())
+            listed = "\n".join(f"{i}. {t}" for i, t in enumerate(note_texts, 1))
+            return _end(metrics, run_id, "done", "I wrote these notes on the screen:\n" + listed, step)
         metrics.write(timer.record())
         for result in results:
             await model_call(policy.record_result, result)
