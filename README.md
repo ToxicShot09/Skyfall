@@ -156,8 +156,8 @@ Skyfall controls your real mouse and keyboard. Treat it as experimental.
 
 | Role | Model | Licence |
 |---|---|---|
-| Computer use, default on a Mac | [Qwen3.5 4B](https://huggingface.co/Qwen/Qwen3.5-4B) by Alibaba, [MLX 4-bit build](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit) | Apache-2.0 |
-| Computer use, selectable on a Mac and the default elsewhere | [Holo3.1 4B](https://huggingface.co/Hcompany/Holo-3.1-4B) by H Company, [MLX 4-bit build](https://huggingface.co/mlx-community/Holo-3.1-4B-4bit) on a Mac, [GGUF 4-bit build](https://huggingface.co/mradermacher/Holo-3.1-4B-GGUF) elsewhere | Apache-2.0 |
+| Computer use, the default | [Qwen3.5 4B](https://huggingface.co/Qwen/Qwen3.5-4B) by Alibaba, [MLX 4-bit build](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit) on a Mac, [GGUF 4-bit build](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) elsewhere | Apache-2.0 |
+| Computer use, better at small icons: in the menu on a Mac, with `SKYFALL_MODEL` elsewhere | [Holo3.1 4B](https://huggingface.co/Hcompany/Holo-3.1-4B) by H Company, [MLX 4-bit build](https://huggingface.co/mlx-community/Holo-3.1-4B-4bit) on a Mac, [GGUF 4-bit build](https://huggingface.co/mradermacher/Holo-3.1-4B-GGUF) elsewhere | Apache-2.0 |
 | Speech to text | Parakeet TDT 0.6B v3 by NVIDIA, [MLX build](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) on a Mac, [ONNX build](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) elsewhere | CC-BY-4.0 |
 
 Skyfall's own code is Apache-2.0. llama.cpp, which the setup scripts download for Windows and Linux, is MIT.
