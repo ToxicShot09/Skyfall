@@ -1,12 +1,14 @@
 import AVFoundation
+import CoreAudio
 
-/// Records one utterance from the default microphone as 16 kHz mono 16-bit PCM.
+/// Records one utterance as 16 kHz mono 16-bit PCM, from the default microphone, or from the Mac's
+/// own microphone when the default one is a Bluetooth headset (see `InputDevice`).
 /// The microphone is open only between `start()` and `stop()`, and nothing is written to disk.
 final class Mic {
     static let sampleRate: Double = 16_000
     static let maxSeconds: Double = 60
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let lock = NSLock()
     private var pcm = Data()
     private var converter: AVAudioConverter?
@@ -27,7 +29,14 @@ final class Mic {
 
     func start() throws {
         guard !isRecording else { return }
+        // A new engine each time: an old one keeps the format of the microphone it first saw, and
+        // plays back at the wrong speed after the microphone changes (headphones joining or leaving).
+        engine = AVAudioEngine()
         let input = engine.inputNode
+        if var device = InputDevice.builtInInsteadOfBluetooth(), let unit = input.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                 &device, UInt32(MemoryLayout<AudioDeviceID>.size))  // on failure the default stays
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, let converter = AVAudioConverter(from: format, to: target) else {
             throw NSError(domain: "Skyfall", code: 20, userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
@@ -79,6 +88,50 @@ final class Mic {
         lock.withLock {
             if pcm.count < Int(Mic.maxSeconds * Mic.sampleRate) * 2 { pcm.append(bytes) }
         }
+    }
+}
+
+/// Which microphone to record from.
+///
+/// A Bluetooth headset that is asked for its microphone drops to its phone-call mode: the sound it
+/// sends is telephone quality, the first half second or so is lost while it switches, and whatever
+/// it is playing turns to mono. Speech to text gets words wrong on that, so the Mac's own
+/// microphone is used when there is one.
+enum InputDevice {
+    /// The built-in microphone if the default input is Bluetooth, otherwise nil (keep the default).
+    static func builtInInsteadOfBluetooth() -> AudioDeviceID? {
+        guard let current: AudioDeviceID = value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice),
+              let kind = transport(current),
+              kind == kAudioDeviceTransportTypeBluetooth || kind == kAudioDeviceTransportTypeBluetoothLE
+        else { return nil }
+        return devices().first { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasInput($0) }
+    }
+
+    private static func transport(_ device: AudioDeviceID) -> UInt32? {
+        value(device, kAudioDevicePropertyTransportType)
+    }
+
+    private static func hasInput(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
+    }
+
+    private static func devices() -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    private static func value<T: FixedWidthInteger>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> T? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var result: T = 0
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &result) == noErr ? result : nil
     }
 }
 

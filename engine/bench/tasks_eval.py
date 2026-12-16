@@ -232,6 +232,8 @@ async def run(model: str, out: Path | None, only: list[str], max_steps: int) -> 
             rows.append(row)
             print(f"{'PASS' if passed else 'FAIL'}  {task.name:<14} {outcome:<10} {steps:>2} steps {seconds:6.1f}s  {(answer or '')[:90]!r}", flush=True)
         await browser.close()
+    if close := getattr(policy, "close", None):
+        close()  # the llama.cpp server, which would otherwise outlive this script
 
     step_s = [r["seconds"] / r["steps"] for r in rows if r["steps"]]
     summary = {
