@@ -14,7 +14,7 @@ from typing import Protocol
 
 from PIL import Image
 
-from skyfall_engine import safety
+from skyfall_engine import annotate, safety
 from skyfall_engine.actions import Action, ActionError
 from skyfall_engine.metrics import MetricsLog, StepTimer
 from skyfall_engine.policy import Policy
@@ -117,6 +117,8 @@ async def run_task(
     last_sig, repeats = None, 0
     unchecked = False  # something was changed since the model last checked the screen
     last_change: Action | None = None
+    note_boxes: list[annotate.Box] = []  # where this task's notes are, so they do not overlap
+    notes_written: set[str] = set()
     checks = 0
     streams = "on_action" in inspect.signature(policy.step).parameters
     inspect_target = getattr(host, "inspect", None)
@@ -154,8 +156,20 @@ async def run_task(
             if stopped:
                 results.append("Skipped: an earlier action in this reply did not complete.")
                 return
-            if action.kind == "point":
-                # Drawing a highlight changes nothing, so it needs no check and runs in every mode.
+            if action.kind == "note":
+                # Notes are kept out of screenshots, so the model cannot see the ones it has
+                # written and tends to write them again.
+                written = " ".join((action.text or "").lower().split())
+                if written in notes_written:
+                    results.append("That note is already on the screen; you cannot see your notes in screenshots. If every note is written, call answer.")
+                    return
+                notes_written.add(written)
+                # The model says what to write and about what; a clear place for it is found here.
+                box = annotate.place(obs.frame, (action.x, action.y), action.text or "", note_boxes)
+                note_boxes.append(box)
+                action = replace(action, extra={"box": list(box), "n": len(note_boxes)})
+            if action.kind in ("point", "note"):
+                # Drawing on the screen changes nothing, so it needs no check and runs in every mode.
                 await host.status("acting", action.describe())
                 results.append(await host.execute(action))
                 return

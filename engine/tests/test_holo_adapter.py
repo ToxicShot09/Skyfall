@@ -196,3 +196,16 @@ def test_points_split_or_misplaced_across_the_coordinate_fields_are_still_read()
     assert (in_y.x, in_y.y) == (0.5, 0.25)
     in_x = to_action("click", {"element": "Send", "x": "[500, 250]"})
     assert (in_x.x, in_x.y) == (0.5, 0.25)
+
+
+def test_note_call_becomes_a_note_action_and_must_have_text():
+    import pytest
+
+    from skyfall_engine.actions import ActionError
+    from skyfall_engine.adapters.holo import to_action
+
+    note = to_action("note", {"element": "Dark mode switch", "x": "900", "y": "250", "text": "Turns  on\ndark mode."})
+    assert (note.kind, note.x, note.y, note.text) == ("note", 0.9, 0.25, "Turns on dark mode.")
+    assert note.describe() == "Note on Dark mode switch: Turns on dark mode."
+    with pytest.raises(ActionError):
+        to_action("note", {"element": "x", "x": "1", "y": "1", "text": "  "})

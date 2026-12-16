@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-Kind = Literal["click", "write", "key", "scroll", "drag", "wait", "answer", "open_app", "open_url", "point"]
+Kind = Literal["click", "write", "key", "scroll", "drag", "wait", "answer", "open_app", "open_url", "point", "note"]
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,8 @@ class Action:
                 return f"{verb}{target}{typed}" + (" then Enter" if self.text and self.press_enter else "")
             case "point":
                 return f"Point at{target or ' this'}" + (f": {self.text}" if self.text else "")
+            case "note":
+                return f"Note on{target or ' the screen'}: {self.text}"
             case "open_app":
                 return f"Open {self.text}"
             case "open_url":

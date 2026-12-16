@@ -158,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Show Skyfall", action: #selector(focusInput), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Stop Current Task", action: #selector(stopFromMenu), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Start a New Conversation", action: #selector(forgetConversation), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Clear Notes from the Screen", action: #selector(clearNotes), keyEquivalent: "").target = self
         menu.addItem(.separator())
         for (key, title) in [("auto", "Act for Me"), ("confirm", "Ask Before Every Step"), ("guide", "Guide Me (I Do the Clicking)")] {
             let entry = NSMenuItem(title: title, action: #selector(chooseMode(_:)), keyEquivalent: "")
@@ -194,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func focusInput() { if running { hud.reveal() } else { hud.focusInput() } }
     @objc private func stopFromMenu() { abort() }
+    @objc private func clearNotes() { overlay.clearNotes() }
 
     @objc private func chooseMode(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
@@ -437,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.setActivity(.thinking)
         steps = []
         speaker.stop()
+        overlay.clearNotes()  // notes from the last task stay up until the next one starts
         var message: [String: Any] = ["type": "task", "text": text, "mode": mode]
         if let app = NSWorkspace.shared.frontmostApplication?.localizedName { message["frontmost_app"] = app }
         engine.send(message)
@@ -524,6 +527,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let x = (action["x"] as? NSNumber)?.doubleValue, let y = (action["y"] as? NSNumber)?.doubleValue else { return nil }
                 return actuator.screenPoint(x: x, y: y)
             }()
+            if (action["kind"] as? String) == "note" {
+                // Writing on the screen only draws. The engine has already found clear space for it.
+                let extra = action["extra"] as? [String: Any]
+                let place = (extra?["box"] as? [NSNumber])?.map(\.doubleValue) ?? []
+                let number = (extra?["n"] as? Int) ?? 1
+                if let spot, place.count == 4, let text = action["text"] as? String {
+                    let origin = actuator.screenPoint(x: place[0], y: place[1])
+                    let far = actuator.screenPoint(x: min(place[0] + place[2], 1), y: place[1])
+                    overlay.addNote(number: number, text: text, anchor: spot, origin: origin, width: far.x - origin.x)
+                    engine?.send(["type": "result", "id": id, "ok": true, "message": "Note \(number) is on the screen for the user."])
+                } else {
+                    engine?.send(["type": "result", "id": id, "ok": false, "message": "The note could not be shown."])
+                }
+                return
+            }
             if (action["kind"] as? String) == "point" {
                 // Pointing only draws: outline the real control, with an arrow from the pointer, and leave it up.
                 if let spot {

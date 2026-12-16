@@ -129,7 +129,7 @@ class BenchHost:
                 case "wait":
                     await p.wait_for_timeout(min(a.seconds, 2.0) * 1000)
                     return "Waited."
-                case "point":
+                case "point" | "note":
                     return "Shown."
                 case _:
                     return "Error: the app is already open in front of you; other apps and addresses are not available here."

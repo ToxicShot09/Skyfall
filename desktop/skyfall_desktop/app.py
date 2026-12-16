@@ -632,6 +632,12 @@ class SkyfallApp:
         self.hud.set_activity("acting")
         self._steps.append(description)
         reply = {"type": "result", "id": m["id"]}
+        if action.get("kind") == "note":
+            # Windows and Linux do not yet draw notes in clear space as the Mac app does: the
+            # text is shown as a label on the thing itself, for long enough to read.
+            self._mark(action, action.get("text") or "", seconds=20)
+            self._send(reply | {"ok": True, "message": "The note is on the screen for the user."})
+            return
         if action.get("kind") == "point":
             # Pointing only draws, with an arrow from the pointer, and leaves it up for a while.
             self._mark(action, action.get("text") or action.get("element") or "", seconds=12, arrow=True)

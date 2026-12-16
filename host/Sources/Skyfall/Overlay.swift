@@ -10,6 +10,9 @@ final class Overlay {
     private let box = CAShapeLayer()
     private let arrow = CAShapeLayer()
     private var generation = 0
+    /// Notes written on the screen. Unlike the mark, they stay until `clearNotes()`.
+    private var notes: [CALayer] = []
+    private static let noteFont = NSFont.systemFont(ofSize: 13, weight: .regular)
     private static let radius: CGFloat = 20
 
     init() {
@@ -136,6 +139,84 @@ final class Overlay {
         label.opacity = 0
         box.opacity = 0
         arrow.opacity = 0
-        window.orderOut(nil)
+        if notes.isEmpty { window.orderOut(nil) }
+    }
+
+    /// Write a note on the screen with a line to the thing it is about.
+    ///
+    /// - `anchor`: the thing (global coordinates, top-left origin).
+    /// - `origin`, `width`: the note's top-left corner and width, chosen by the engine to sit in clear space.
+    func addNote(number: Int, text: String, anchor: CGPoint, origin: CGPoint, width: CGFloat) {
+        guard let screen = NSScreen.main, let root = window.contentView?.layer else { return }
+        window.setFrame(screen.frame, display: false)
+        let scale = screen.backingScaleFactor
+        let pad: CGFloat = 9
+        let width = min(max(width, 180), 340)
+        let body = "\(number). \(text)" as NSString
+        let measured = body.boundingRect(
+            with: CGSize(width: width - 2 * pad, height: 400), options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: Self.noteFont]
+        )
+        let height = ceil(measured.height) + 2 * pad
+        // Keep the whole note on screen even if the real text is taller than the engine guessed.
+        let left = min(max(origin.x, 6), screen.frame.width - width - 6)
+        let top = min(max(origin.y, 6), screen.frame.height - height - 6)
+        // Layers use a bottom-left origin.
+        let rect = CGRect(x: left, y: screen.frame.height - top - height, width: width, height: height)
+        let spot = CGPoint(x: anchor.x, y: screen.frame.height - anchor.y)
+
+        let group = CALayer()
+        group.frame = root.bounds
+
+        // A line from the nearest edge of the note to the thing, ending in a dot on it.
+        let near = CGPoint(x: min(max(spot.x, rect.minX), rect.maxX), y: min(max(spot.y, rect.minY), rect.maxY))
+        let line = CAShapeLayer()
+        let path = CGMutablePath()
+        path.move(to: near)
+        path.addLine(to: spot)
+        path.addEllipse(in: CGRect(x: spot.x - 4, y: spot.y - 4, width: 8, height: 8))
+        line.path = path
+        line.strokeColor = NSColor.systemYellow.cgColor
+        line.fillColor = NSColor.systemYellow.cgColor
+        line.lineWidth = 2
+        line.shadowOpacity = 0.5
+        line.shadowRadius = 1.5
+        line.shadowOffset = .zero
+        group.addSublayer(line)
+
+        let card = CALayer()
+        card.frame = rect
+        card.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.95, blue: 0.62, alpha: 0.97).cgColor
+        card.cornerRadius = 8
+        card.borderWidth = 1
+        card.borderColor = NSColor.black.withAlphaComponent(0.18).cgColor
+        card.shadowOpacity = 0.3
+        card.shadowRadius = 6
+        card.shadowOffset = CGSize(width: 0, height: -2)
+        group.addSublayer(card)
+
+        let words = CATextLayer()
+        words.frame = rect.insetBy(dx: pad, dy: pad)
+        words.string = NSAttributedString(string: body as String, attributes: [.font: Self.noteFont, .foregroundColor: NSColor.black])
+        words.isWrapped = true
+        words.contentsScale = scale
+        group.addSublayer(words)
+
+        root.addSublayer(group)
+        notes.append(group)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.18
+        group.add(fade, forKey: "appear")
+        window.orderFrontRegardless()
+    }
+
+    var hasNotes: Bool { !notes.isEmpty }
+
+    func clearNotes() {
+        notes.forEach { $0.removeFromSuperlayer() }
+        notes = []
+        if ring.opacity == 0, box.opacity == 0 { window.orderOut(nil) }
     }
 }

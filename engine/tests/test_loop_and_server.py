@@ -559,3 +559,53 @@ def test_done_is_held_back_until_the_model_has_looked_at_the_result():
     assert go(loop_script)[0].answer == "c"
     assert go([click, Action("answer", text="a")], max_steps=2)[0].outcome == "done"
     assert go([click, Action("answer", text="a")], verify=False)[0].steps == 2
+
+
+def test_a_note_is_placed_in_clear_space_near_its_subject():
+    from PIL import ImageDraw
+
+    from skyfall_engine import annotate
+
+    # A screen that is busy everywhere except a blank band on the right.
+    frame = Image.new("RGB", (1280, 800), "white")
+    draw = ImageDraw.Draw(frame)
+    for y in range(0, 800, 6):
+        draw.line((0, y, 820, y), fill="black")
+    anchor = (0.5, 0.5)
+    x, y, w, h = annotate.place(frame, anchor, "This switch turns on dark mode for the whole app.")
+    assert x >= 820 / 1280 and x + w <= 1 and 0 <= y and y + h <= 1  # entirely in the blank band
+    assert abs((y + h / 2) - anchor[1]) < 0.2  # and level with what it explains, not in a far corner
+
+    # A second note about the same thing does not land on the first, and neither covers the thing.
+    second = annotate.place(frame, anchor, "Another note.", [(x, y, w, h)])
+    assert not annotate._overlap(second, (x, y, w, h))
+    for box in ((x, y, w, h), second):
+        assert not (box[0] <= anchor[0] <= box[0] + box[2] and box[1] <= anchor[1] <= box[1] + box[3])
+
+    # Longer text gets a taller box, up to a limit.
+    assert annotate.note_size("word " * 30)[1] > annotate.note_size("short")[1]
+    assert annotate.note_size("word " * 500)[1] == annotate.note_size("word " * 200)[1]
+
+
+def test_notes_are_numbered_and_sent_to_the_host_with_their_place_and_need_no_approval():
+    host = FakeHost(approve=False)
+    script = [
+        Action("note", x=0.2, y=0.2, element="Send button", text="Sends the message."),
+        Action("note", x=0.6, y=0.6, element="Delete button", text="Deletes it for good."),
+        Action("answer", text="Labelled both."),
+    ]
+    res, _ = run(script, host)
+    assert (res.outcome, res.steps) == ("done", 3)  # notes change nothing, so there is no look-again step
+    assert host.asked == []  # not even for a note beside "Send" or "Delete"
+    first, second = host.executed
+    assert (first.extra["n"], second.extra["n"]) == (1, 2)
+    assert len(first.extra["box"]) == 4 and first.to_wire()["extra"]["box"] == first.extra["box"]
+    from skyfall_engine import annotate
+
+    assert not annotate._overlap(tuple(first.extra["box"]), tuple(second.extra["box"]))
+
+    # The model cannot see its notes, so it may write one twice: the repeat is not drawn again.
+    host = FakeHost()
+    again = Action("note", x=0.2, y=0.2, element="Send button", text="Sends the  message.")
+    run([script[0], again, script[2]], host)
+    assert len(host.executed) == 1

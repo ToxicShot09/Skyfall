@@ -21,6 +21,7 @@ Each step, the host waits for the screen to stop changing, sends one downscaled 
 - **Instant commands.** "Scroll down", "next tab", "zoom in", "press cmd+t" (or "ctrl+t"), "type hello", "open Safari" and "again" run in milliseconds without the model, through the same safety gate.
 - **Three ways to work.** In the menu bar, or the window's menu on Windows and Linux: *Act for Me* (default), *Ask Before Every Step*, or *Guide Me*, where Skyfall points at each step and you do the clicking.
 - **Shows where it acts.** A ring and a label mark each spot on screen. On a Mac, buttons and links are pressed through accessibility where possible, so your pointer stays where you left it. On Windows and Linux the pointer moves and clicks.
+- **Writes on the screen.** Ask it to explain or label what is on screen ("explain each setting on this page") and it writes numbered notes beside each thing, in clear space it finds in the screenshot, with a line to what the note is about. Notes stay until your next task or *Clear Notes from the Screen* in the menu. On Windows and Linux the text is shown as a label on the thing itself for now.
 - **Spoken answers** (off by default), read with the system's own voice.
 - **Notes.** The model only sees the latest screenshot, so each time it scrolls it saves a note of what it read, and answers from its notes.
 - **Loop guard.** Repeating the same action is flagged to the model, then blocked. If a task runs out of steps you get the notes gathered so far.

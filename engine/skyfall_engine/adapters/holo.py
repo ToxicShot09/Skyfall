@@ -97,7 +97,7 @@ def to_pixels(point: tuple[int, int], width: int, height: int) -> tuple[int, int
 # `click`, `write` and `answer` are the tool names in H Company's docs. The
 # rest are Skyfall's desktop additions, declared the same way.
 
-from skyfall_engine import platforms  # noqa: E402
+from skyfall_engine import annotate, platforms  # noqa: E402
 from skyfall_engine.actions import Action, ActionError  # noqa: E402
 
 
@@ -190,6 +190,17 @@ def build_tools(os: platforms.OSProfile) -> list[dict]:
             },
             ["element", "x", "y"],
         ),
+        _tool(
+            "note",
+            "Write a short note on the screen beside something, to explain it to the user. Notes stay up, so call it once for each thing",
+            {
+                "element": _ELEMENT,
+                "x": _X,
+                "y": _Y,
+                "text": {"type": "string", "description": "The note, one or two short sentences"},
+            },
+            ["element", "x", "y", "text"],
+        ),
         _tool("open_app", f"Open a {os.system} application, or switch to it if it is already running", {"name": {"type": "string", "description": f"Application name, e.g. {os.app_examples}"}}, ["name"]),
         _tool("open_url", "Open a web address in the default browser", {"url": {"type": "string", "description": "Full address starting with https://"}}, ["url"]),
         _tool("answer", "Provide a final answer", {"content": {"type": "string", "description": "The answer content"}}, ["content"]),
@@ -205,6 +216,7 @@ def build_system_prompt(os: platforms.OSProfile) -> str:
         f"To launch or switch to an app, call open_app instead of using {os.launcher}. To visit a website, call open_url. "
         "To type into a field that is not focused, call click_and_write. "
         "When the user asks where something is or how to find it, call point to highlight it instead of clicking it. "
+        "When the user asks you to explain, label or annotate things on the screen, call note for each one, then answer. "
         "Before each function call, state your reasoning in one short sentence of at most 15 words. "
         "A page often continues below the screen: to report on a whole page, scroll to its end first. "
         "You only see the latest screenshot: the note in each scroll call is all you keep from earlier screens. "
@@ -342,6 +354,11 @@ def to_action(name: str, args: dict[str, str]) -> Action:
             return Action("wait", seconds=seconds)
         case "point":
             return Action("point", x=_coord(args, "x"), y=_coord(args, "y"), element=element, text=(args.get("label") or "")[:80] or None)
+        case "note":
+            text = " ".join((args.get("text") or args.get("label") or "").split())
+            if not text:
+                raise ActionError("note needs text")
+            return Action("note", x=_coord(args, "x"), y=_coord(args, "y"), element=element, text=text[: annotate.MAX_CHARS])
         case "answer":
             return Action("answer", text=args.get("content", ""))
     raise ActionError(f"unknown function: {name!r}")
