@@ -197,7 +197,9 @@ def gstreamer_command(fd: int, node: int, serial: int | None, size: tuple[int, i
 class Shortcuts:
     """Shortcuts that work in every app. The user can change them in the desktop's settings."""
 
-    WANTED = {"stop": ("Stop Skyfall", "CTRL+ALT+period"), "talk": ("Hold to talk to Skyfall", "CTRL+ALT+space")}
+    WANTED = {
+        "stop": ("Stop Skyfall", "CTRL+ALT+period"), "talk": ("Hold to talk to Skyfall", "CTRL+ALT+space"), "open": ("Open Skyfall", "CTRL+ALT+slash"),
+    }  # fmt: skip
 
     def __init__(self, portal: Portal):
         self._portal = portal

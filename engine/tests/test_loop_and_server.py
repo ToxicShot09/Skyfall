@@ -380,6 +380,41 @@ def test_speech_during_a_task_steers_it_and_speech_when_idle_is_handed_back(monk
     assert seen[-1] == {"type": "heard", "text": "open Notes", "handled": "none"}
 
 
+def test_pause_outlasts_the_listening_limit_and_typed_guidance_replaces_the_chosen_step(monkeypatch):
+    monkeypatch.setattr(server, "LISTEN_HOLD_TIMEOUT_S", 0.05)
+
+    class Ws:
+        async def send(self, raw):
+            pass
+
+    async def go():
+        s = server.Session(Ws(), MockPolicy([]), None, None)
+        s.task = asyncio.create_task(asyncio.sleep(30))
+        say = lambda **m: s.handle(json.dumps(m))  # noqa: E731
+        await say(type="pause", on=True)
+        step = asyncio.create_task(s.execute(Action("key", keys="cmd+t")))
+        await asyncio.sleep(0.2)
+        assert not step.done()  # well past the limit for listening
+        await say(type="listen", on=True)
+        await say(type="listen", on=False)  # a tap of the talk key does not end the pause
+        await asyncio.sleep(0.1)
+        assert not step.done()
+        await say(type="say", text="use the other tab")
+        await say(type="pause", on=False)
+        assert "not run" in await asyncio.wait_for(step, 1)
+        assert s.guidance.get_nowait() == "use the other tab"
+
+        # Without the pause button, holding for speech still runs out by itself.
+        await say(type="listen", on=True)
+        await asyncio.wait_for(s._wait_while_listening(), 1)
+        await say(type="pause", on=True)
+        await say(type="abort")
+        assert s._clear_to_act.is_set() and not s._paused
+        s.task.cancel()
+
+    asyncio.run(go())
+
+
 def test_earlier_tasks_are_passed_to_the_next_one():
     s = server.Session(None, MockPolicy([]), None, None)
     assert s._context() == ""

@@ -14,13 +14,13 @@ from skyfall_desktop import keys
 from skyfall_desktop.apps import match_app
 from skyfall_desktop.platform import linux_common
 from skyfall_desktop.platform.base import ActionFailed, Desktop, KeyEvents, SetupNeeded, Target
-from skyfall_desktop.platform.hotkeys import PynputKeys, talk_hint
+from skyfall_desktop.platform.hotkeys import PynputKeys, talk_keys
 
 _BUTTONS = {"left": 1, "middle": 2, "right": 3}
 
 
 class X11Desktop(Desktop):
-    talk_hint = talk_hint()
+    talk_keys = talk_keys()
 
     def __init__(self):
         self._local = threading.local()  # connections to the X server are used by one thread each

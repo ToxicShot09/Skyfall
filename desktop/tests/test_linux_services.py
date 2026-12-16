@@ -39,7 +39,7 @@ class FakePortal:
             "ScreenCast.SelectSources": {},
             "RemoteDesktop.Start": {"devices": ("u", self.devices), "streams": ("a(ua{sv})", [(51, self.stream)]), "restore_token": ("s", "remember-me")},
             "GlobalShortcuts.CreateSession": {"session_handle": ("s", SESSION)},
-            "GlobalShortcuts.BindShortcuts": {"shortcuts": ("a(sa{sv})", [("stop", {"trigger_description": ("s", "Ctrl+Alt+.")}), ("talk", {"trigger_description": ("s", "Ctrl+Alt+Space")})])},
+            "GlobalShortcuts.BindShortcuts": {"shortcuts": ("a(sa{sv})", [("stop", {"trigger_description": ("s", "Ctrl+Alt+.")}), ("talk", {"trigger_description": ("s", "Ctrl+Alt+Space")}), ("open", {"trigger_description": ("s", "Ctrl+Alt+/")})])},
         }
         if short in results:
             token = body[-1]["handle_token"][1]
@@ -119,7 +119,7 @@ def test_ending_the_session_is_noticed_and_input_then_fails(tmp_path):
 def test_shortcuts_report_presses_of_their_own_session_only():
     fake, seen = FakePortal(), []
     bound = portal.Shortcuts(Portal(Bus(router=fake.bus))).bind(lambda name, down: seen.append((name, down)))
-    assert bound == {"stop": "Ctrl+Alt+.", "talk": "Ctrl+Alt+Space"}
+    assert bound == {"stop": "Ctrl+Alt+.", "talk": "Ctrl+Alt+Space", "open": "Ctrl+Alt+/"}
     where = ("/org/freedesktop/portal/desktop", "org.freedesktop.portal.GlobalShortcuts")
     fake.bus.emit(*where, "Activated", "osta{sv}", ("/someone/else", "stop", 1, {}))
     fake.bus.emit(*where, "Activated", "osta{sv}", (SESSION, "talk", 2, {}))
@@ -347,11 +347,11 @@ def test_wayland_keys_and_their_names(wayland):
 
     desktop, fake, _ = wayland
     seen = []
-    assert desktop.talk_hint is None and desktop.stop_hint == "Click Stop to stop."
+    assert desktop.stop_keys == desktop.talk_keys == desktop.open_keys == ()
     desktop.listen_to_keys(
         KeyEvents(
             stop=lambda: seen.append("stop"), escape=lambda: None, talk=lambda down: seen.append(down),
-            lost_access=lambda why: seen.append("lost"), hints_changed=lambda: seen.append("hints"),
+            lost_access=lambda why: seen.append("lost"), keys_changed=lambda: seen.append("keys"), open=lambda: seen.append("open"),
         )
     )  # fmt: skip
 
@@ -361,10 +361,12 @@ def test_wayland_keys_and_their_names(wayland):
             time.sleep(0.01)
         assert what in seen
 
-    wait_for("hints")
-    assert desktop.stop_hint == "Press Ctrl+Alt+. to stop." and desktop.talk_hint == "hold Ctrl+Alt+Space"
+    wait_for("keys")
+    assert (desktop.stop_keys, desktop.talk_keys, desktop.open_keys) == (("Ctrl+Alt+.",), ("Ctrl+Alt+Space",), ("Ctrl+Alt+/",))
     fake.bus.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.GlobalShortcuts", "Activated", "osta{sv}", (SESSION, "stop", 1, {}))
     wait_for("stop")
+    fake.bus.emit("/org/freedesktop/portal/desktop", "org.freedesktop.portal.GlobalShortcuts", "Activated", "osta{sv}", (SESSION, "open", 2, {}))
+    wait_for("open")
     fake.bus.emit(SESSION, "org.freedesktop.portal.Session", "Closed", "a{sv}", ({},))
     wait_for("lost")
 

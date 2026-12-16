@@ -1,7 +1,7 @@
 import pytest
 from PIL import Image
 
-from skyfall_desktop.icon import SIZES, app_icon, draw, mark, save
+from skyfall_desktop.icon import SIZES, app_icon, draw, save
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -10,15 +10,6 @@ def test_the_icon_is_drawn_at_every_size(size):
     assert image.pixelColor(size // 2, size // 2).name() == "#ffffff"  # the solid middle square
     assert image.pixelColor(size // 2, size // 10).name() == "#111111"  # the tile around the mark
     assert image.pixelColor(0, 0).alpha() < 255  # its rounded corner
-
-
-def test_the_mark_suits_light_and_dark_windows(qt):
-    for dark, colour in ((False, "#111111"), (True, "#ffffff")):
-        pixmap = mark(18, dark, ratio=2)
-        image = pixmap.toImage()
-        assert (pixmap.width(), pixmap.devicePixelRatio()) == (36, 2)
-        assert image.pixelColor(18, 18).name() == colour
-        assert image.pixelColor(0, 0).alpha() == 0
 
 
 def same(picture, size):

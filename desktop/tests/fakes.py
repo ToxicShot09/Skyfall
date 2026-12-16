@@ -72,6 +72,14 @@ class FakeDesktop(Desktop):
         self.did.append(("open_url", url))
 
 
+def visible_words(window) -> str:
+    """All that can be read on a window, as a screen reader would go through it."""
+    from PySide6.QtWidgets import QLabel, QPushButton, QTextEdit, QWidget
+
+    parts = [w for w in window.findChildren(QWidget) if isinstance(w, (QLabel, QPushButton, QTextEdit)) and w.isVisible()]
+    return " | ".join(filter(None, (w.toPlainText() if isinstance(w, QTextEdit) else w.text() or w.accessibleName() for w in parts)))
+
+
 class FakeBus:
     """A D-Bus connection that packs every message for real, so a wrong signature fails the test."""
 

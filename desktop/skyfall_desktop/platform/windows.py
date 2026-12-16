@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import json
@@ -17,7 +18,7 @@ from skyfall_desktop import keys
 from skyfall_desktop.apps import match_app
 from skyfall_desktop.platform import win_input
 from skyfall_desktop.platform.base import ActionFailed, Desktop, KeyEvents, Target
-from skyfall_desktop.platform.hotkeys import PynputKeys, talk_hint
+from skyfall_desktop.platform.hotkeys import PynputKeys, talk_keys
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -108,7 +109,7 @@ def _app_name(hwnd) -> str | None:
 
 
 class WindowsDesktop(Desktop):
-    talk_hint = talk_hint()
+    talk_keys = talk_keys()
 
     def __init__(self):
         # Importing this prepares the importing thread for speech, which belongs to the window thread.
@@ -254,6 +255,10 @@ class WindowsDesktop(Desktop):
         os.startfile(url)
 
     # -- the rest
+
+    def before_taking_the_keyboard(self) -> None:
+        with contextlib.suppress(ActionFailed):  # then the user clicks the window instead
+            self._send(win_input.nothing())
 
     def listen_to_keys(self, events: KeyEvents) -> None:
         self._keys = PynputKeys(events)

@@ -19,13 +19,6 @@ def draw(size: int) -> QImage:
     return _render("favicon-16" if size <= 20 else "favicon" if size <= 48 else "skyfall-app-icon", size)
 
 
-def mark(size: int, dark: bool, ratio: float = 1) -> QPixmap:
-    """The logo by itself, to sit on one of Skyfall's windows. `ratio` is the screen's pixels per point."""
-    pixmap = QPixmap.fromImage(_render("skyfall-mark-small-white" if dark else "skyfall-mark-small", round(size * ratio)))
-    pixmap.setDevicePixelRatio(ratio)
-    return pixmap
-
-
 def _render(drawing: str, size: int) -> QImage:
     image = QImage(size, size, QImage.Format.Format_RGBA8888)
     image.fill(Qt.GlobalColor.transparent)

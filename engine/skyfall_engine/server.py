@@ -16,6 +16,8 @@ Host -> engine
     say       {text}                      guidance while a task is running
     forget    {}                          drop the memory of earlier tasks
     listen    {on}                        the talk key went down (or was let go with nothing said)
+    pause     {on}                        hold the task until told to go on. Unlike `listen`, it does not run out;
+                                          anything said to steer the task also ends it
     audio     {partial}                   then binary: 16 kHz mono 16-bit PCM of one utterance;
                                           partial: the utterance so far, for a live transcript only
     abort     {}
@@ -100,6 +102,7 @@ class Session:
         # Clear while the user is speaking: the loop then neither looks nor acts.
         self._clear_to_act = asyncio.Event()
         self._clear_to_act.set()
+        self._paused = False  # the user pressed pause, which has no time limit
         self._spoke_during_step = False
         self._partial_busy = False
         self._last_instant: tuple[float, list[Action]] | None = None
@@ -142,10 +145,12 @@ class Session:
     # -- Host protocol ---------------------------------------------------------
 
     async def _wait_while_listening(self) -> None:
-        try:
-            await asyncio.wait_for(self._clear_to_act.wait(), LISTEN_HOLD_TIMEOUT_S)
-        except asyncio.TimeoutError:
-            self._clear_to_act.set()
+        while not self._clear_to_act.is_set():
+            try:
+                await asyncio.wait_for(self._clear_to_act.wait(), LISTEN_HOLD_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                if not self._paused:
+                    self._clear_to_act.set()
         if self.abort.is_set():
             raise Aborted()
 
@@ -217,13 +222,17 @@ class Session:
             case "listen":
                 if msg.get("on") and self.task and not self.task.done():
                     self._clear_to_act.clear()
-                else:
+                elif not self._paused:
                     self._clear_to_act.set()
+            case "pause":
+                self._paused = bool(msg.get("on")) and self.task is not None and not self.task.done()
+                self._clear_to_act.clear() if self._paused else self._clear_to_act.set()
             case "result" | "approval" | "settled" | "element":
                 self._resolve(msg.get("id"), msg)
             case "say":
                 text = str(msg.get("text", "")).strip()
                 if text and self.task and not self.task.done():
+                    self._spoke_during_step = True  # a step already chosen may no longer be wanted
                     self.guidance.put_nowait(text)
                 elif text:
                     await self._start_task(text)
@@ -266,10 +275,14 @@ class Session:
         except Exception as e:
             await self.send("error", message=f"Could not transcribe: {type(e).__name__}: {e}")
         finally:
-            self._clear_to_act.set()
+            if handled != "none":
+                self._paused = False  # what was said says how to go on
+            if not self._paused:
+                self._clear_to_act.set()
 
     def _abort(self) -> None:
         self.abort.set()
+        self._paused = False
         self._clear_to_act.set()
         # Unblock anything waiting on the host so the loop can exit promptly.
         for fut in list(self._pending.values()):
@@ -296,6 +309,7 @@ class Session:
             await self.send("error", message="A task is already running. Press Esc twice to stop it first.")
             return
         self.abort.clear()
+        self._paused = False
         self._clear_to_act.set()
         while not self.guidance.empty():
             self.guidance.get_nowait()

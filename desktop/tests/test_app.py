@@ -1,11 +1,10 @@
 """The whole app with a stand-in desktop and the real engine, running its scripted model."""
 
 import sys
-import time
 
 import pytest
-from fakes import FakeDesktop
-from PySide6.QtCore import QSettings
+from fakes import FakeDesktop, visible_words
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QSystemTrayIcon
 
 from skyfall_desktop import app as app_module
@@ -61,21 +60,41 @@ class Engine:
 
 
 def shown(app):
-    return app.hud.status.text(), app.hud.detail.text()
+    return visible_words(app.hud)
+
+
+def ask_for(app, text):
+    app.hud.field.setPlainText(text)
+    app.hud._submit()
 
 
 def test_a_task_from_start_to_finish(make_app, until):
     app = make_app()
-    assert shown(app)[0] == "Ready" and "Esc twice" in shown(app)[1]
-    app.hud.field.setPlainText("write a note")
-    app.hud._submit()
-    assert app.running and app.hud.field.toPlainText() == "" and not app.hud.field.isEnabled()
+    assert app.hud.phase == "ready" and app.hud.field.isVisible()
+    ask_for(app, "write a note")
+    assert app.running and app.hud.field.toPlainText() == "" and not app.hud.field.isVisible()
+    assert "Working" in shown(app) and "write a note" in shown(app) and "Esc | Esc | to stop" in shown(app)
     until(lambda: app.running is False, 30)
     did = [d for d in app.desktop.did if d[0] != "inspect"]
     assert any(d[0] == "press" for d in did) and any(d[0] == "type" for d in did)
-    assert shown(app)[0] == "Done"
-    assert "Steps" in app.hud.answer.toPlainText()
-    assert app.hud.field.isEnabled() and not app.overlay.isVisible()
+    assert "Done" in shown(app) and " steps  ·  " in shown(app)
+    app.hud.steps_toggle.click()
+    assert app.hud.steps and all(text in shown(app) for text, _ in app.hud.steps)
+    assert app.hud.field.isVisible() and not app.overlay.isVisible()
+
+
+def test_a_finished_task_can_be_run_again_or_put_away(make_app):
+    app = make_app()
+    engine = Engine(app)
+    app.submit("open the calculator")
+    app._handle({"type": "done", "outcome": "done", "answer": "It is open.", "steps": 2})
+    assert "It is open." in shown(app)
+    app._speech_was_noise()  # a noise in the room does not take the answer away
+    app.hud.again.click()
+    assert app.running and app.hud.task == "open the calculator"
+    app._handle({"type": "done", "outcome": "done", "answer": "Open.", "steps": 1})
+    app.hud.clear_button.click()
+    assert app.hud.phase == "ready" and "Open." not in shown(app) and engine is app._engine
 
 
 def test_the_engine_stops_with_the_app(make_app, until):
@@ -91,33 +110,37 @@ def test_stopping_before_the_task_reaches_the_engine(make_app, until):
     app.submit("write a note")
     app.abort()
     until(lambda: not app.running)
-    assert shown(app)[0] == "Stopped"
+    assert "Stopped" in shown(app)
     assert not [d for d in app.desktop.did if d[0] in ("press", "type")]
 
 
-def test_a_command_waits_until_skyfall_is_ready(make_app):
+def test_a_task_typed_too_early_starts_by_itself(make_app, until):
     app = make_app(ready=False)
-    app.hud.set_mode("idle")
-    app.hud.field.setPlainText("too early")
-    app.hud._submit()
-    assert app.hud.field.toPlainText() == "too early" and not app.running
+    ask_for(app, "too early")
+    assert not app.running and "too early" in shown(app) and not app.hud.field.isVisible()
+    app.hud.change.click()  # it can still be changed
+    assert app.hud.field.toPlainText() == "too early" and app.hud.queued == ""
+    ask_for(app, "write a note")
+    until(lambda: app.running, 30)
+    assert app.hud.task == "write a note" and app.hud.queued == ""
+    until(lambda: not app.running, 30)
 
 
 def test_missing_setup_is_explained_and_can_be_tried_again(make_app, until):
     app = make_app(FakeDesktop(problems=[("xdotool is not installed", "Install it")]), ready=False)
-    until(lambda: shown(app)[0] == "xdotool is not installed")
-    assert app.hud.allow.text() == "Try again" and app.hud.allow.isVisible()
-    app.hud.allow.click()
+    until(lambda: app.hud.phase == "setup")
+    assert "xdotool is not installed" in shown(app) and "Install it" in shown(app)
+    app.hud.try_again.click()
     until(lambda: app.ready, 30)
-    assert shown(app)[0] == "Ready" and not app.hud.allow.isVisible()
+    assert app.hud.phase == "ready" and not app.hud.try_again.isVisible()
 
 
 def test_an_engine_that_dies_can_be_started_again(make_app, until):
     app = make_app()
     app._process._process.kill()
-    until(lambda: shown(app)[0] == "The engine stopped")
-    assert "engine.log" in shown(app)[1] and not app.ready
-    app.hud.allow.click()
+    until(lambda: app.hud.phase == "failed")
+    assert "The engine stopped" in shown(app) and app.hud.open_log.isVisible() and not app.ready
+    app.hud.try_again.click()
     until(lambda: app.ready, 30)
 
 
@@ -125,8 +148,8 @@ def test_why_the_model_did_not_load_is_kept(make_app, until, monkeypatch):
     monkeypatch.setenv("SKYFALL_MODEL", "someone/Model-GGUF")
     monkeypatch.setenv("SKYFALL_LLAMA_SERVER", "/nowhere/llama-server")
     app = make_app(ready=False)
-    until(lambda: shown(app)[0] == "The engine stopped", 60)
-    assert "/nowhere/llama-server" in shown(app)[1]
+    until(lambda: app.hud.title == "The engine stopped", 60)
+    assert "/nowhere/llama-server" in shown(app)
 
 
 def test_approval(make_app, until):
@@ -138,7 +161,7 @@ def test_approval(make_app, until):
     app.hud.hide_for_user()
     app._handle(request)
     assert app.hud.isVisible() and app.hud.allow.isVisible() and app.hud.deny.isVisible()
-    assert shown(app) == ("Allow this? Click “Send”", "Asking because the button may send something.")
+    assert "Needs your OK" in shown(app) and "Click “Send” | Asking because the button may send something." in shown(app)
     until(lambda: app.overlay.isVisible())
     assert app.overlay._outline is not None
     app.hud.deny.click()
@@ -146,6 +169,41 @@ def test_approval(make_app, until):
     assert not app.overlay.isVisible() and not app.hud.allow.isVisible()
     app.hud.on_approval(True)  # a second answer goes nowhere
     assert len([m for m in engine.sent if m["type"] == "approval"]) == 1
+
+
+def test_an_approval_nobody_answered_goes_away(make_app):
+    app = make_app()
+    engine = Engine(app)
+    app.submit("send it")
+    app._handle({"type": "approval_request", "id": 9, "description": "Click “Send”", "reason": "button may send something", "action": {}})
+    app._handle({"type": "observe", "id": 10})  # the engine took it as a no, and went on
+    assert app.hud.phase == "working" and app._pending_approval is None
+    app.hud.on_approval(True)
+    assert engine.last("approval") is None
+
+
+def test_pausing_and_saying_what_to_do_differently(make_app, until):
+    app = make_app()
+    engine = Engine(app)
+    app.submit("book a table")
+    until(lambda: engine.last("task"))
+    app._handle({"type": "action", "id": 1, "action": {"kind": "click", "x": 0.1, "y": 0.9}, "description": "Click “Eight o’clock”"})
+    app.hud.pause.click()
+    assert engine.last("pause") == {"type": "pause", "on": True} and app.hud.phase == "paused"
+    until(lambda: app.hud.field.isVisible() and not app.hud.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+    ask_for(app, "make it seven")
+    assert app.hud.phase == "working" and app.hud.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    until(lambda: engine.last("pause")["on"] is False)
+    assert engine.sent.index(engine.last("say")) < engine.sent.index(engine.last("pause"))  # or it would go on the old way
+    assert engine.last("say")["text"] == "make it seven" and app.hud.steps[-1] == ("Make it seven", "said")
+    app.hud.pause.click()
+    app.hud.carry_on.click()
+    assert app.hud.phase == "working" and len([m for m in engine.sent if m["type"] == "say"]) == 1
+    app.hud.pause.click()
+    app.hud.stop_paused.click()
+    assert engine.last("abort") and "Stopping" in shown(app)
+    app._handle({"type": "done", "outcome": "aborted", "steps": 1})
+    assert app.hud.phase == "stopped" and not app.paused
 
 
 def test_guide_mode_points_and_waits(make_app, until):
@@ -158,7 +216,7 @@ def test_guide_mode_points_and_waits(make_app, until):
     assert app.overlay._arrow is not None
     app.hud.allow.click()
     assert engine.last("approval")["granted"] is True
-    assert app.hud.allow.text() == "Allow"
+    assert app.hud.phase == "working"
 
 
 def test_skyfall_never_clicks_its_own_window(make_app, until, qt):
@@ -219,7 +277,7 @@ def test_a_screen_that_cannot_be_captured_stops_the_task(make_app, until):
     until(lambda: app._stop_reason)
     assert engine.last("abort")
     app._handle({"type": "done", "outcome": "aborted", "steps": 1})
-    assert "no picture" in shown(app)[0]
+    assert "no picture" in shown(app)
 
 
 def test_esc_twice_stops_a_running_task(make_app, until):
@@ -228,7 +286,7 @@ def test_esc_twice_stops_a_running_task(make_app, until):
     app.running = True
     app.desktop.events.stop()
     until(lambda: engine.last("abort"))
-    assert shown(app)[0] == "Stopping…"
+    assert "Stopping" in shown(app)
     app._handle({"type": "action", "id": 4, "action": {"kind": "write", "text": "no"}, "description": "Type"})
     until(lambda: engine.last("result"))
     assert engine.last("result")["ok"] is False and ("type", "no") not in app.desktop.did
@@ -245,10 +303,12 @@ def test_failed_actions_are_reported_to_the_model(make_app, until):
 def test_engine_errors_stay_readable_after_the_task_ends(make_app):
     app = make_app()
     Engine(app)
-    app.running = True
+    app.submit("count the files")
     app._handle({"type": "error", "message": "ValueError: out of memory"})
     app._handle({"type": "done", "outcome": "error", "answer": "", "steps": 0})
-    assert shown(app)[0] == "Could not finish" and "out of memory" in app.hud.answer.toPlainText()
+    assert "Something went wrong" in shown(app) and "out of memory" in shown(app)
+    app.hud.try_again.click()
+    assert app.running and app.hud.task == "count the files"
 
 
 class FakeMic:
@@ -256,6 +316,9 @@ class FakeMic:
 
     def __init__(self, pcm=b"\0" * 64_000):
         self.pcm = pcm
+
+    def so_far(self):
+        return self.pcm
 
     def start(self):
         self.recording = self.listening = True
@@ -277,14 +340,17 @@ def voiced(make_app, monkeypatch):
 
 def test_hold_to_talk(voiced, until):
     app, engine = voiced
-    assert "right Ctrl" in shown(app)[1]
+    assert "Hold | right Ctrl | to talk" in shown(app)
     app.desktop.events.talk(True)
     until(lambda: app._recorder.recording)
-    assert shown(app)[0] == "Listening…"
-    time.sleep(0.4)
+    assert "Listening" in shown(app)
+    until(lambda: engine.last("audio"))  # what was said so far, for the live transcript
+    assert engine.last("audio")["partial"]
+    app._handle({"type": "heard", "text": "open the", "partial": True})
+    assert "open the" in shown(app)
     app.desktop.events.talk(False)
-    until(lambda: engine.last("audio"))
-    assert shown(app)[0] == "Transcribing…"
+    until(lambda: not engine.last("audio")["partial"])
+    assert app.hud.phase == "transcribing"
     app._handle({"type": "heard", "text": "open the calculator", "handled": "none"})
     until(lambda: engine.last("task"))
     assert engine.last("task") == {"type": "task", "text": "open the calculator", "mode": "auto", "frontmost_app": "Notepad"}
@@ -296,24 +362,42 @@ def test_a_quick_tap_on_the_talk_key_is_nothing(voiced, until):
     until(lambda: app._recorder.recording)
     app.desktop.events.talk(False)
     until(lambda: engine.last("listen") == {"type": "listen", "on": False})
-    assert engine.last("audio") is None and shown(app)[0] == "Ready"
+    assert engine.last("audio") is None and app.hud.phase == "ready"
 
 
 def test_hands_free(voiced, until):
     app, engine = voiced
     app.hud.listen.click()
     until(lambda: app._hands_free)
-    assert app.hud.listen.text() == "Hands-free: on"
+    assert app.hud.listen.accessibleName() == "Stop listening hands-free" and "Listening for you" in shown(app)
     app._speech_started()
-    assert shown(app)[0] == "Listening…"
+    assert app.hud.phase == "listening"
     app._speech_ended(b"\0" * 32_000)
     assert engine.last("audio")["partial"] is False
     app._handle({"type": "heard", "text": "hm", "handled": "none"})  # one stray word starts nothing
     assert not app.running
+    assert app.hud.phase == "ready"
     app._handle({"type": "heard", "text": "open settings", "handled": "none"})
     assert app.running
+    app._handle({"type": "done", "outcome": "done", "answer": "Here they are.", "steps": 1})
     app.hud.listen.click()
     until(lambda: not app._hands_free)
+    assert "Here they are." in shown(app)
+
+
+def test_speaking_during_a_task_redirects_it(voiced):
+    app, engine = voiced
+    app._hands_free = True
+    app.submit("book a table")
+    app._speech_started()
+    assert engine.last("listen") == {"type": "listen", "on": True} and app.hud.phase == "listening"
+    app._speech_ended(b"\0" * 32_000)
+    app._handle({"type": "heard", "text": "make it seven", "handled": "guidance"})
+    assert app.hud.phase == "working" and "Make it seven" in shown(app)
+    app._handle({"type": "heard", "text": "stop", "handled": "stop"})
+    assert "Stopping" in shown(app)
+    app._handle({"type": "done", "outcome": "aborted", "steps": 1})
+    assert "You said stop." in shown(app)
 
 
 def test_skyfall_does_not_listen_to_itself(voiced, until):
@@ -338,8 +422,28 @@ def test_choices_are_remembered(make_app):
     first._choose_mode("guide")
     first._toggle_speak()
     first._settings.sync()
+    first.hud.begin_task("water the plants")
+    first._settings.sync()
     second = make_app(ready=False)
-    assert second.mode == "guide" and second._speak_answers
+    assert second.mode == "guide" and second._speak_answers and second.hud.mode == "guide"
+    assert second.hud.recents == ["water the plants"]
+    second.hud.forget_recents()
+    assert second.hud.recents == [] and not second._settings.contains("recentTasks")
+
+
+def test_the_shortcut_opens_skyfall(make_app, until):
+    app = make_app()
+    app.hud.hide_for_user()
+    app.desktop.events.open()
+    until(app.hud.isVisible)
+    app.hud.tuck(True)
+    app.desktop.events.open()
+    until(lambda: not app.hud.tucked)
+    Engine(app)
+    app.submit("count the files")
+    app.desktop.events.open()  # during a task it puts the panel away, and never takes the keyboard
+    until(lambda: app.hud.tucked)
+    assert app.hud.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
 
 
 def test_closing_hides_with_a_tray_and_quits_without(make_app, monkeypatch):
@@ -361,7 +465,9 @@ def test_losing_the_screen_is_explained(make_app, until):
     app.running = True
     app.desktop.events.lost_access("Screen sharing was ended.")
     until(lambda: not app.ready)
-    assert shown(app) == ("Skyfall can no longer see the screen", "Screen sharing was ended.")
+    assert "Skyfall can no longer see the screen" in shown(app) and "Screen sharing was ended." in shown(app)
+    app._handle({"type": "done", "outcome": "aborted", "steps": 1})
+    assert "Skyfall can no longer see the screen" in shown(app)  # the reason stays
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="reads the process list")

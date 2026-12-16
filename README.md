@@ -22,10 +22,12 @@ Two processes on the same computer talk over a local WebSocket:
 
 Each step, the host waits for the screen to stop changing, sends one downscaled frame, and the engine replies with one action.
 
-- **Voice.** Turn on **Hands-free** in the Skyfall window and just talk: each thing you say is acted on when you pause, with a live transcript as you speak. Or hold the right Option key (right Ctrl on Windows and Linux) to talk. Speech is transcribed on your computer. Speaking during a task pauses it: say "stop" to end it, or say what to do differently.
+- **Voice.** Click the microphone in the Skyfall window and just talk: each thing you say is acted on when you pause, with a live transcript as you speak. Or hold the right Option key (right Ctrl on Windows and Linux) to talk. Speech is transcribed on your computer. Speaking during a task pauses it: say "stop" to end it, or say what to do differently.
+- **One window that shows what matters now.** The squares of the logo are its status light: they wind while the model thinks, turn with each action and follow your voice as you speak. While Skyfall works you see the last step and the current one, or every step if you open the list. Drag the window anywhere, or shrink it to a small button; it remembers where you put it.
+- **Pause and change course.** Press pause during a task, say what to do differently, and it goes on from there. A finished answer has a field for a follow-up, and the up arrow brings back earlier tasks. Skyfall keeps the last 20 on your computer; *Clear Recent Tasks* in the menu removes them.
 - **Instant commands.** "Scroll down", "next tab", "zoom in", "press cmd+t" (or "ctrl+t"), "type hello", "open Safari" and "again" run in milliseconds without the model, through the same safety gate.
-- **Three ways to work.** In the menu bar, or the window's menu on Windows and Linux: *Act for Me* (default), *Ask Before Every Step*, or *Guide Me*, where Skyfall points at each step and you do the clicking.
-- **Shows where it acts.** A ring and a label mark each spot on screen. On a Mac, buttons and links are pressed through accessibility where possible, so your pointer stays where you left it. On Windows and Linux the pointer moves and clicks.
+- **Three ways to work.** At the bottom of the Skyfall window: *Act for me* (default), *Ask before each step*, or *Guide me*, where Skyfall points at each step and you do the clicking.
+- **Shows where it acts.** Two squares close in on each spot on screen, with a label. On a Mac, a light round the screen's edge shows that Skyfall is at work, blue while it acts and amber when it needs you (you can turn it off in the menu), and buttons and links are pressed through accessibility where possible, so your pointer stays where you left it. On Windows and Linux the pointer moves and clicks.
 - **Writes on the screen.** Ask it to explain or label what is on screen ("explain each setting on this page") and it writes numbered notes beside each thing, in clear space it finds in the screenshot, with a line to what the note is about. Notes stay until your next task or *Clear Notes from the Screen* in the menu. On Windows and Linux the text is shown as a label on the thing itself for now.
 - **Press controls by name (experimental, Mac, off by default).** Turn it on in the menu and Skyfall reads the buttons and fields of the front window through accessibility, numbers them, and lets the model say "press 12" instead of aiming at a picture. On a test page of 24 small icon-only buttons it took the model from 0 of 6 tasks to 2 of 6; on the twelve everyday tasks the score was unchanged and tasks took about a fifth more steps. Apps that expose little through accessibility (many Electron apps, Chrome) gain nothing.
 - **Spoken answers** (off by default), read with the system's own voice.
@@ -85,11 +87,13 @@ scripts/make_app.sh
 open dist/Skyfall.app
 ```
 
-The first launch asks for two permissions in System Settings, under Privacy & Security: **Screen Recording** and **Accessibility**. Grant both, then quit and reopen Skyfall.
+The first launch asks for two permissions in System Settings, under Privacy & Security: **Screen Recording** and **Accessibility**. The Skyfall window lists both, with a button that opens the right page, and ticks each one off as you turn it on. If one still shows as off afterwards, choose *Reopen Skyfall* there.
 
 macOS ties those grants to the app's signature, and a plain rebuild changes it. To keep the grants across rebuilds, run `scripts/make_signing_identity.sh` once; it creates a self-signed identity in your login keychain, and `make_app.sh` then signs with it automatically.
 
-Type a task into the Skyfall window and press Return, or hold the right Option key and speak (macOS asks for the microphone the first time). **Press Esc twice to stop at any time.** You can also hold the right Option key and say "stop".
+Type a task into the Skyfall window and press Return, or hold the right Option key and speak (macOS asks for the microphone the first time). **Press Esc twice to stop at any time.** You can also hold the right Option key and say "stop". With Bluetooth headphones connected, Skyfall still listens through the Mac's own microphone, because a headset's microphone sends telephone-quality sound that is transcribed badly.
+
+Shift+Option+Space opens Skyfall from any app, ready to type in, and puts it away again.
 
 ## Run it on Windows
 
@@ -97,7 +101,7 @@ Requirements: Windows 10 (version 2004) or later on x64 or ARM64, 16 GB of memor
 
 `install.ps1` runs `scripts\setup_windows.ps1` and then downloads the models. The setup script installs the Python packages and a fixed, checksum-verified build of llama.cpp, and adds **Skyfall** to the Start menu. It needs no administrator rights.
 
-Type a task and press Enter, or hold the right Ctrl key and speak. **Press Esc twice to stop at any time.**
+Type a task and press Enter, or hold the right Ctrl key and speak. **Press Esc twice to stop at any time.** Ctrl+Alt+Space opens Skyfall from any app.
 
 Windows does not let Skyfall click or type in an app that runs as administrator.
 
@@ -114,6 +118,7 @@ What works depends on your session (`echo $XDG_SESSION_TYPE`):
 | Permission | none needed | a system dialog, the first time: choose your screen and allow remote interaction |
 | Stop a task | Esc twice | the Stop button, or a shortcut (Ctrl+Alt+. unless you change it) where the desktop supports app shortcuts |
 | Hold to talk | right Ctrl | a shortcut (Ctrl+Alt+Space unless you change it), where supported |
+| Open Skyfall from any app | Ctrl+Alt+Space | a shortcut (Ctrl+Alt+/ unless you change it), where supported |
 | Outlines and names of the real buttons | yes | no: Wayland does not tell apps where windows are |
 | `SKYFALL_STOP_ON_INPUT` | yes | no |
 

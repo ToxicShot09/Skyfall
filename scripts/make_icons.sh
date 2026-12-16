@@ -34,4 +34,4 @@ sed 's/viewBox="0 0 120 120"/viewBox="3 3 114 114"/' "$ASSETS/skyfall-mark-small
 # The Windows and Linux app draws its icon from its own copies.
 COPIES="$ASSETS/../desktop/skyfall_desktop/assets"
 mkdir -p "$COPIES"
-cp "$ASSETS"/{skyfall-app-icon,favicon,favicon-16,skyfall-mark-small,skyfall-mark-small-white}.svg "$COPIES/"
+cp "$ASSETS"/{skyfall-app-icon,favicon,favicon-16}.svg "$COPIES/"

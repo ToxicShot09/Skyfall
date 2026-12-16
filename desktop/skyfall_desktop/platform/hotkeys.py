@@ -18,9 +18,9 @@ def talk_key() -> str:
     return chosen if chosen in TALK_KEYS else "ctrl_r"
 
 
-def talk_hint() -> str:
-    names = {"ctrl_r": "the right Ctrl key", "alt_r": "the right Alt key", "menu": "the Menu key"}
-    return f"hold {names.get(talk_key(), talk_key().upper())}"
+def talk_keys() -> tuple[str, ...]:
+    """The talk key as it is named to the user."""
+    return ({"ctrl_r": "right Ctrl", "alt_r": "right Alt", "menu": "Menu"}.get(talk_key(), talk_key().upper()),)
 
 
 class KeyWatcher:
@@ -29,8 +29,10 @@ class KeyWatcher:
     `mine` marks Skyfall's own input. It never presses the talk key, so that one always counts.
     """
 
-    def __init__(self, events: KeyEvents, escape, talk, clock=time.monotonic):
+    def __init__(self, events: KeyEvents, escape, talk, opens=(None, ()), clock=time.monotonic):
+        """`opens`: the key that opens Skyfall, and the sets of keys of which one each must be held with it."""
         self._events, self._escape, self._talk, self._clock = events, escape, talk, clock
+        self._open_key, self._open_with = opens
         self._held: set = set()
         self._last_escape = float("-inf")
         self._move_started, self._moved, self._last_xy = float("-inf"), 0.0, None
@@ -50,6 +52,8 @@ class KeyWatcher:
             self._last_escape = now
         elif key == self._talk:
             self._events.talk(True)
+        elif key == self._open_key and all(self._held & either for either in self._open_with):
+            self._events.open()
         elif self._events.took_over:
             self._events.took_over()
 
@@ -83,7 +87,8 @@ class PynputKeys:
         from pynput import keyboard, mouse
 
         key = keyboard.Key
-        watch = KeyWatcher(events, escape=key.esc, talk=getattr(key, talk_key()))
+        opens = (key.space, ({key.ctrl, key.ctrl_l}, {key.alt, key.alt_l}))
+        watch = KeyWatcher(events, escape=key.esc, talk=getattr(key, talk_key()), opens=opens)
 
         def mine(injected: bool, k=None) -> bool:
             return injected or is_mine(k == key.esc)

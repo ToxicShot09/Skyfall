@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 
 /// A see-through, click-through layer over the screen that shows where Skyfall is acting:
-/// a ring at the spot and a short label. It is hidden from Skyfall's own screenshots.
+/// Skyfall's squares closing in on the spot, and a short label. It is hidden from Skyfall's own screenshots.
 final class Overlay {
     private let window: NSWindow
     private let ring = CAShapeLayer()
@@ -14,6 +14,8 @@ final class Overlay {
     private var notes: [CALayer] = []
     private static let noteFont = NSFont.systemFont(ofSize: 13, weight: .regular)
     private static let radius: CGFloat = 20
+    /// The blue of the sky, the same as the light round the screen's edge.
+    private static let sky = NSColor(srgbRed: 0.12, green: 0.50, blue: 1.00, alpha: 1)
 
     init() {
         let frame = NSScreen.main?.frame ?? .zero
@@ -31,17 +33,23 @@ final class Overlay {
         window.contentView = view
 
         let d = Self.radius * 2
-        ring.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: d, height: d), transform: nil)
+        ring.path = Self.squares(side: d)
         ring.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-        ring.lineWidth = 3
-        ring.strokeColor = NSColor.controlAccentColor.cgColor
-        ring.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+        ring.lineWidth = 2.5
+        ring.strokeColor = Self.sky.cgColor
+        ring.fillColor = nil
         ring.opacity = 0
+        for shape in [ring, box, arrow] {  // a light edge, so they show on blue and on dark pages too
+            shape.shadowColor = NSColor.white.cgColor
+            shape.shadowOpacity = 0.9
+            shape.shadowRadius = 1
+            shape.shadowOffset = .zero
+        }
 
         label.fontSize = 12
         label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         label.foregroundColor = NSColor.white.cgColor
-        label.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
+        label.backgroundColor = NSColor(srgbRed: 0.07, green: 0.07, blue: 0.08, alpha: 0.9).cgColor
         label.cornerRadius = 6
         label.alignmentMode = .center
         label.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
@@ -50,16 +58,28 @@ final class Overlay {
 
         for shape in [box, arrow] {
             shape.fillColor = nil
-            shape.strokeColor = NSColor.controlAccentColor.cgColor
+            shape.strokeColor = Self.sky.cgColor
             shape.lineWidth = 3
             shape.lineCap = .round
             shape.lineJoin = .round
             shape.opacity = 0
             view.layer?.addSublayer(shape)
         }
-        box.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
+        box.fillColor = Self.sky.withAlphaComponent(0.12).cgColor
         view.layer?.addSublayer(ring)
         view.layer?.addSublayer(label)
+    }
+
+    /// The outer squares of the mark, leaving the middle clear so what is being clicked can be seen.
+    private static func squares(side: CGFloat) -> CGPath {
+        let path = CGMutablePath(), angle = CGFloat(MarkShape.restingTwist) * .pi / 180
+        var edge = side * 0.86
+        for n in 0..<2 {
+            let turn = CGAffineTransform(translationX: side / 2, y: side / 2).rotated(by: angle * CGFloat(n))
+            path.addRect(CGRect(x: -edge / 2, y: -edge / 2, width: edge, height: edge), transform: turn)
+            edge /= cos(angle) + sin(angle)
+        }
+        return path
     }
 
     /// Show the ring at a screen point (global coordinates, top-left origin).
@@ -92,7 +112,11 @@ final class Overlay {
         if let from = arrowFrom.map({ CGPoint(x: $0.x, y: screen.frame.height - $0.y) }), hypot(from.x - centre.x, from.y - centre.y) > 90 {
             // Stop short of the target so the head does not cover it.
             let angle = atan2(centre.y - from.y, centre.x - from.x)
-            let tip = CGPoint(x: centre.x - cos(angle) * (clearance + 8), y: centre.y - sin(angle) * (clearance + 8))
+            var reach = clearance
+            if let outline {  // to the edge of the outline, whichever side the arrow comes from
+                reach = min((outline.width / 2 + 4) / max(abs(cos(angle)), 0.001), (outline.height / 2 + 4) / max(abs(sin(angle)), 0.001))
+            }
+            let tip = CGPoint(x: centre.x - cos(angle) * (reach + 8), y: centre.y - sin(angle) * (reach + 8))
             let path = CGMutablePath()
             path.move(to: from)
             path.addLine(to: tip)
@@ -108,7 +132,7 @@ final class Overlay {
         let shown = String(text.prefix(60))
         label.string = shown
         let width = min(360, (shown as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width + 16)
-        label.bounds = CGRect(x: 0, y: 0, width: width, height: 20)
+        label.bounds = CGRect(x: 0, y: 0, width: width, height: 18)
         // Below the ring, unless that would leave the screen.
         var y = centre.y - clearance - 18
         if y < 14 { y = centre.y + clearance + 18 }
@@ -117,12 +141,14 @@ final class Overlay {
         label.opacity = shown.isEmpty ? 0 : 1
         CATransaction.commit()
 
-        let pulse = CABasicAnimation(keyPath: "transform.scale")
-        pulse.fromValue = 1.9
-        pulse.toValue = 1.0
-        pulse.duration = 0.22
-        pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        ring.add(pulse, forKey: "pulse")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let pulse = CABasicAnimation(keyPath: "transform")
+            pulse.fromValue = CATransform3DRotate(CATransform3DMakeScale(2, 2, 1), .pi / 2, 0, 0, 1)
+            pulse.toValue = CATransform3DIdentity
+            pulse.duration = 0.3
+            pulse.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+            ring.add(pulse, forKey: "pulse")
+        }
         window.orderFrontRegardless()
 
         if !hold {

@@ -38,8 +38,7 @@ def gstreamer_properties() -> str:
 
 class WaylandDesktop(Desktop):
     # Known only once the shortcuts are set up. Until then, and on desktops without them, the window's button.
-    stop_hint = "Click Stop to stop."
-    talk_hint = None
+    stop_keys = talk_keys = open_keys = ()
 
     def __init__(self):
         desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
@@ -151,6 +150,8 @@ class WaylandDesktop(Desktop):
         def changed(name: str, down: bool) -> None:
             if name == "talk":
                 self._events.talk(down)
+            elif name == "open" and down:
+                self._events.open()
             elif name == "stop" and down:
                 self._events.escape()
                 self._events.stop()
@@ -160,11 +161,8 @@ class WaylandDesktop(Desktop):
         except (*FAILURES, PortalDenied, KeyError) as e:
             print(f"no global shortcuts on this desktop: {e}", flush=True)
             return
-        if "stop" in bound:
-            self.stop_hint = f"Press {bound['stop'] or 'your stop shortcut'} to stop."
-        if "talk" in bound:
-            self.talk_hint = f"hold {bound['talk'] or 'your talk shortcut'}"
-        self._events.hints_changed()
+        self.stop_keys, self.talk_keys, self.open_keys = ((bound[name] or "your shortcut",) if name in bound else () for name in ("stop", "talk", "open"))
+        self._events.keys_changed()
 
     def speak(self, text: str) -> None:
         self._speech.speak(text)

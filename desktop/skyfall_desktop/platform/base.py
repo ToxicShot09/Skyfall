@@ -42,13 +42,16 @@ class KeyEvents:
     talk: Callable[[bool], None]  # the talk key went down (True) or up (False)
     took_over: Callable[[], None] | None = None  # any input by the user; None when not wanted
     lost_access: Callable[[str], None] = lambda reason: None  # the system withdrew permission
-    hints_changed: Callable[[], None] = lambda: None  # `stop_hint` or `talk_hint` has a new value
+    keys_changed: Callable[[], None] = lambda: None  # `stop_keys`, `talk_keys` or `open_keys` has a new value
+    open: Callable[[], None] = lambda: None  # the shortcut that opens Skyfall, or puts it away
 
 
 class Desktop:
-    # How to stop a task and how to talk, in words for the user. `talk_hint` is None if there is no talk key.
-    stop_hint = "Press Esc twice to stop."
-    talk_hint: str | None = "hold the right Ctrl key"
+    # The keys that stop a task, that are held to talk, and that open Skyfall, as they are named to the user.
+    # Empty where this system has none.
+    stop_keys: tuple[str, ...] = ("Esc", "Esc")
+    talk_keys: tuple[str, ...] = ("right Ctrl",)
+    open_keys: tuple[str, ...] = ("Ctrl", "Alt", "Space")
     # True when another program draws windows see-through, which the on-screen marks rely on.
     composited = True
 
@@ -102,6 +105,9 @@ class Desktop:
         raise NotImplementedError
 
     # -- the rest
+    def before_taking_the_keyboard(self) -> None:
+        """Called just before Skyfall's window asks for the keyboard, for systems that refuse a program in the background."""
+
     def listen_to_keys(self, events: KeyEvents) -> None:
         raise NotImplementedError
 

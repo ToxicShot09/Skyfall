@@ -143,9 +143,9 @@ def watch(took_over=False):
     clock, seen = Clock(), []
     events = KeyEvents(
         stop=lambda: seen.append("stop"), escape=lambda: seen.append("escape"), talk=lambda down: seen.append(f"talk {down}"),
-        took_over=(lambda: seen.append("took over")) if took_over else None,
+        took_over=(lambda: seen.append("took over")) if took_over else None, open=lambda: seen.append("open"),
     )  # fmt: skip
-    return KeyWatcher(events, escape="esc", talk="talk", clock=clock), clock, seen
+    return KeyWatcher(events, escape="esc", talk="talk", opens=("space", ({"ctrl"}, {"alt", "alt left"})), clock=clock), clock, seen
 
 
 def tap(watcher, key, mine=False):
@@ -159,6 +159,27 @@ def test_escape_twice_stops():
     clock.now = 0.3
     tap(watcher, "esc")
     assert seen == ["escape", "escape", "stop"]
+
+
+def test_the_shortcut_that_opens_skyfall_needs_all_its_keys():
+    watcher, _, seen = watch()
+    tap(watcher, "space")
+    watcher.pressed("ctrl", False)
+    tap(watcher, "space")
+    watcher.pressed("alt left", False)
+    tap(watcher, "space", mine=True)
+    assert seen == []
+    tap(watcher, "space")
+    assert seen == ["open"]
+
+
+def test_loudness_is_the_most_since_it_was_last_asked():
+    from skyfall_desktop.voice import Loudness
+
+    loudness = Loudness()
+    for level in (1000, 16384, 2000):
+        loudness.add(np.full(FRAME, level, dtype="<i2").tobytes())
+    assert loudness.take() == 0.5 and loudness.take() == 0
 
 
 def test_two_slow_escapes_do_not_stop_and_neither_does_holding_it():

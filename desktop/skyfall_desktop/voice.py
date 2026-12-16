@@ -30,6 +30,28 @@ def available() -> str | None:
         return f"No microphone is available ({e})."
 
 
+def _rms(frame: bytes) -> float:
+    samples = np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768
+    return float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+
+
+class Loudness:
+    """How loud the microphone has been since the last time someone asked. The window draws it."""
+
+    def __init__(self):
+        self._most = 0.0
+
+    def add(self, frame: bytes) -> None:
+        self._most = max(self._most, _rms(frame))
+
+    def take(self) -> float:
+        most, self._most = self._most, 0.0
+        return most
+
+
+loudness = Loudness()
+
+
 class Mic:
     """Open only between `start` and `stop`."""
 
@@ -40,9 +62,12 @@ class Mic:
     def start(self) -> None:
         import sounddevice
 
-        self._stream = sounddevice.RawInputStream(
-            samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME, callback=lambda data, *_: self._on_frame(bytes(data))
-        )
+        def arrived(data, *_) -> None:
+            frame = bytes(data)
+            loudness.add(frame)
+            self._on_frame(frame)
+
+        self._stream = sounddevice.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME, callback=arrived)
         self._stream.start()
 
     def stop(self) -> None:
@@ -72,6 +97,10 @@ class Recorder:
         self._mic.start()
         self.recording = True
 
+    def so_far(self) -> bytes:
+        with self._lock:
+            return bytes(self._pcm)
+
     def stop(self) -> bytes:
         self.recording = False
         self._mic.stop()
@@ -100,8 +129,7 @@ class SpeechDetector:
         self._loud_run = self._quiet_run = self._voiced = self._since_partial = 0
 
     def feed(self, frame: bytes) -> None:
-        samples = np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768
-        level = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+        level = _rms(frame)
         loud = level > max(self._noise * 2.5, 0.012)
         if not self._speaking:
             if not loud:

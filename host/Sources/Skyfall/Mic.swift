@@ -2,21 +2,21 @@ import AVFoundation
 import CoreAudio
 
 /// Records one utterance as 16 kHz mono 16-bit PCM, from the default microphone, or from the Mac's
-/// own microphone when the default one is a Bluetooth headset (see `InputDevice`).
+/// own microphone when the default one is a Bluetooth headset (see `preferredDevice`).
 /// The microphone is open only between `start()` and `stop()`, and nothing is written to disk.
-final class Mic {
+final class Mic: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     static let sampleRate: Double = 16_000
     static let maxSeconds: Double = 60
 
-    private var engine = AVAudioEngine()
+    private var session: AVCaptureSession?
+    private let queue = DispatchQueue(label: "skyfall.mic")
     private let lock = NSLock()
     private var pcm = Data()
-    private var converter: AVAudioConverter?
     private(set) var isRecording = false
-    /// Called on the audio thread with each chunk of converted samples, while recording.
+    /// Called on the audio queue with each chunk of samples, while recording.
     var onChunk: ((Data) -> Void)?
-
-    private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Mic.sampleRate, channels: 1, interleaved: true)!
+    /// Called on the audio queue with the loudness (0 to 1) and length of each chunk, for the waveform.
+    static var onLevel: ((_ rms: Double, _ seconds: Double) -> Void)?
 
     /// Ask for microphone access if it has not been decided yet.
     static func requestAccess(_ done: @escaping (Bool) -> Void) {
@@ -27,60 +27,77 @@ final class Mic {
         }
     }
 
+    /// The microphone to record from.
+    ///
+    /// A Bluetooth headset that is asked for its microphone drops to its phone-call mode: the sound
+    /// it sends is telephone quality, the first half second or so is lost while it switches, and
+    /// whatever it is playing turns to mono. Speech to text gets words wrong on that, so the Mac's
+    /// own microphone is used instead when there is one.
+    static func preferredDevice() -> AVCaptureDevice? {
+        guard let current = AVCaptureDevice.default(for: .audio) else { return nil }
+        let bluetooth = [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE]
+        guard bluetooth.contains(UInt32(bitPattern: current.transportType)) else { return current }
+        let all = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices
+        return all.first { UInt32(bitPattern: $0.transportType) == kAudioDeviceTransportTypeBuiltIn } ?? current
+    }
+
     func start() throws {
         guard !isRecording else { return }
-        // A new engine each time: an old one keeps the format of the microphone it first saw, and
-        // plays back at the wrong speed after the microphone changes (headphones joining or leaving).
-        engine = AVAudioEngine()
-        let input = engine.inputNode
-        if var device = InputDevice.builtInInsteadOfBluetooth(), let unit = input.audioUnit {
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                 &device, UInt32(MemoryLayout<AudioDeviceID>.size))  // on failure the default stays
-        }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, let converter = AVAudioConverter(from: format, to: target) else {
+        guard let device = Mic.preferredDevice() else {
             throw NSError(domain: "Skyfall", code: 20, userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
         }
-        self.converter = converter
-        lock.withLock { pcm.removeAll(keepingCapacity: true) }
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in self?.append(buffer) }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            throw error
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioDataOutput()
+        // The output converts to what the speech model takes, whatever the microphone records in.
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: Mic.sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        guard session.canAddInput(input), session.canAddOutput(output) else {
+            throw NSError(domain: "Skyfall", code: 21, userInfo: [NSLocalizedDescriptionKey: "The microphone could not be opened."])
         }
+        session.addInput(input)
+        session.addOutput(output)
+        output.setSampleBufferDelegate(self, queue: queue)
+        lock.withLock { pcm.removeAll(keepingCapacity: true) }
+        session.startRunning()
+        guard session.isRunning else {
+            throw NSError(domain: "Skyfall", code: 21, userInfo: [NSLocalizedDescriptionKey: "The microphone could not be opened."])
+        }
+        self.session = session
         isRecording = true
     }
+
+    /// What has been recorded so far, for a live transcript while the key is held.
+    var soFar: Data { lock.withLock { pcm } }
 
     /// Stop and return what was recorded.
     func stop() -> Data {
         guard isRecording else { return Data() }
         isRecording = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        session?.stopRunning()
+        session = nil
+        queue.sync {}  // let the last chunk land
         return lock.withLock { pcm }
     }
 
-    private func append(_ buffer: AVAudioPCMBuffer) {
-        guard let converter else { return }
-        let ratio = Mic.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed {
-                status.pointee = .noDataNow
-                return nil
-            }
-            fed = true
-            status.pointee = .haveData
-            return buffer
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let length = CMBlockBufferGetDataLength(block)
+        guard length > 0 else { return }
+        var bytes = Data(count: length)
+        let copied = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+        guard copied == kCMBlockBufferNoErr else { return }
+        if let onLevel = Mic.onLevel {
+            let sum = bytes.withUnsafeBytes { $0.bindMemory(to: Int16.self).reduce(0.0) { $0 + pow(Double($1) / 32768, 2) } }
+            onLevel((sum / Double(max(length / 2, 1))).squareRoot(), Double(length / 2) / Mic.sampleRate)
         }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
-        let bytes = Data(bytes: samples[0], count: Int(out.frameLength) * 2)
         if let onChunk {
             onChunk(bytes)  // continuous listening keeps its own buffer
             return
@@ -88,50 +105,6 @@ final class Mic {
         lock.withLock {
             if pcm.count < Int(Mic.maxSeconds * Mic.sampleRate) * 2 { pcm.append(bytes) }
         }
-    }
-}
-
-/// Which microphone to record from.
-///
-/// A Bluetooth headset that is asked for its microphone drops to its phone-call mode: the sound it
-/// sends is telephone quality, the first half second or so is lost while it switches, and whatever
-/// it is playing turns to mono. Speech to text gets words wrong on that, so the Mac's own
-/// microphone is used when there is one.
-enum InputDevice {
-    /// The built-in microphone if the default input is Bluetooth, otherwise nil (keep the default).
-    static func builtInInsteadOfBluetooth() -> AudioDeviceID? {
-        guard let current: AudioDeviceID = value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice),
-              let kind = transport(current),
-              kind == kAudioDeviceTransportTypeBluetooth || kind == kAudioDeviceTransportTypeBluetoothLE
-        else { return nil }
-        return devices().first { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasInput($0) }
-    }
-
-    private static func transport(_ device: AudioDeviceID) -> UInt32? {
-        value(device, kAudioDevicePropertyTransportType)
-    }
-
-    private static func hasInput(_ device: AudioDeviceID) -> Bool {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
-    }
-
-    private static func devices() -> [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return [] }
-        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids
-    }
-
-    private static func value<T: FixedWidthInteger>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> T? {
-        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var result: T = 0
-        var size = UInt32(MemoryLayout<T>.size)
-        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &result) == noErr ? result : nil
     }
 }
 

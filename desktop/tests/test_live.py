@@ -145,7 +145,7 @@ def test_own_windows_stay_out_of_pictures(desktop, victim, qt, until):
     end = time.monotonic() + 0.7
     until(lambda: time.monotonic() > end)
     screen, box = qt.primaryScreen().geometry(), hud.frameGeometry()
-    at = ((box.left() + 12 - screen.left()) / screen.width(), (box.center().y() - screen.top()) / screen.height())
+    at = ((box.left() + 24 - screen.left()) / screen.width(), (box.center().y() - screen.top()) / screen.height())
     with_it = pixel(desktop, at)
     hidden = desktop.hide_from_capture(int(hud.winId()))
     end = time.monotonic() + 0.5

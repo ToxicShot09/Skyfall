@@ -13,23 +13,22 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from skyfall_desktop import voice
 from skyfall_desktop.actuator import Actuator
 from skyfall_desktop.engine_client import EngineClient
 from skyfall_desktop.engine_process import EngineProcess
-from skyfall_desktop.hud import HUD
+from skyfall_desktop.hud import HUD, MODES
 from skyfall_desktop.icon import app_icon
 from skyfall_desktop.overlay import Overlay
 from skyfall_desktop.platform.base import ActionFailed, Desktop, KeyEvents, SetupNeeded, Target
 from skyfall_desktop.screen import Screen
 
-MODES = {"auto": "Act for Me", "confirm": "Ask Before Every Step", "guide": "Guide Me (I Do the Clicking)"}
 FOCUS_RETURN_MS = 200  # time for the user's app to get the keyboard back
-FIRST_LAUNCH = "The first launch downloads several GB, which can take a while."
+LOADING = "Loading the model into memory. The first launch downloads several GB, which can take a while."
 REPAINT_S = 0.08  # time for the screen to be drawn again after a window was hidden
 
 
@@ -72,11 +71,10 @@ class SkyfallApp:
         saved = self._settings.value("mode", "auto")
         self.mode = saved if saved in MODES else "auto"
         self._speak_answers = self._settings.value("speakReplies", False, type=bool)
-        self._started = self.ready = self.running = self._voice_ready = False
+        self.ready = self.running = self.paused = self._voice_ready = False
         self._aborted = threading.Event()
         self._stop_reason: str | None = None
         self._pending_approval: int | None = None
-        self._steps: list[str] = []
         self._problem = ""  # the engine's latest error, until it is shown with what it ended
         self._retry: Callable[[], None] = lambda: None
         self._last_inspected: tuple[float, float, float, Target | None] = (-1, -1, 0, None)
@@ -84,6 +82,8 @@ class SkyfallApp:
         self._talking = self._hands_free = self._hearing = False
         self._talk_started = 0.0
         self._recorder = voice.Recorder()
+        self._follow = QTimer(interval=900)  # sends what was said so far, for the live transcript
+        self._follow.timeout.connect(self._said_so_far)
         self._listener = voice.Listener(
             voice.SpeechDetector(
                 on_start=lambda: self._window.post(self._speech_started),
@@ -94,22 +94,25 @@ class SkyfallApp:
         )
 
         self._menu = self._build_menu()
-        self.hud = HUD(self._menu, transparent=desktop.composited)
+        self.hud = HUD(self._menu, transparent=desktop.composited, settings=self._settings)
+        self.hud.set_mode(self.mode)
         self.overlay = Overlay(desktop.composited)
         self._in_pictures: set[QWidget] = set()  # our windows that the system cannot leave out of screenshots
         self.hud.on_submit, self.hud.on_stop, self.hud.on_approval = self.submit, self.abort, self._answer_approval
+        self.hud.on_pause, self.hud.on_resume, self.hud.on_retry = self.pause, self.resume, self._try_again
         self.hud.on_toggle_listening, self.hud.on_escape, self.hud.on_close = self._toggle_hands_free, desktop.stop_speaking, self._window_closed
+        self.hud.on_mode, self.hud.on_open_log, self.hud.loudness = self._choose_mode, self._open_log, voice.loudness.take
         for window in (self.hud, self.overlay):
             window.on_shown = lambda window=window: self._leave_out_of_pictures(window)
 
         self._tray = QSystemTrayIcon(app_icon())
-        self._tray.setToolTip("Skyfall")
         self._tray.setContextMenu(self._menu)
         self._tray.activated.connect(lambda why: self.show() if why == QSystemTrayIcon.ActivationReason.Trigger else None)
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._tray.show()
         else:
-            self.hud.close_button.setToolTip("Quit")  # with no tray icon there would be no way back
+            self.hud.close_button.set("close", "Quit")  # with no tray icon there would be no way back
+        self._keys_changed()
 
         self.actuator = Actuator(desktop, is_aborted=self._aborted.is_set, make_way=self._make_way)
         self.screen = Screen(desktop, out_of_sight=self._out_of_sight)
@@ -123,10 +126,7 @@ class SkyfallApp:
         self._set_up()
 
     def _set_up(self) -> None:
-        self.hud.set_mode("running")
-        self.hud.stop.hide()
-        self.hud.set_activity("thinking")
-        self.hud.set_status("Starting…")
+        self.hud.show_starting()
 
         def work() -> None:
             try:
@@ -144,10 +144,14 @@ class SkyfallApp:
 
     def _needs_user(self, title: str, detail: str, retry: Callable[[], None]) -> None:
         self._retry = retry
-        self.hud.reveal()
-        self.hud.set_mode("setup")
-        self.hud.set_activity("problem")
-        self.hud.set_status(title, detail)
+        self.hud.show_problem(title, detail, setup=True)
+
+    def _try_again(self) -> None:
+        retry, self._retry = self._retry, lambda: None
+        retry()
+
+    def _open_log(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._process.log)))
 
     def _desktop_ready(self) -> None:
         post = self._window.post
@@ -162,15 +166,14 @@ class SkyfallApp:
                 talk=lambda down: post(self._talk_began if down else self._talk_ended),
                 took_over=took_over,
                 lost_access=lambda reason: post(lambda: self._lost_access(reason)),
-                hints_changed=lambda: post(self._hints_changed),
+                keys_changed=lambda: post(self._keys_changed),
+                open=lambda: post(self._shortcut_pressed),
             )
         )
         self._start_engine()
 
     def _start_engine(self) -> None:
-        self.hud.set_mode("idle")
-        self.hud.set_activity("thinking")
-        self.hud.set_status("Starting the model…", FIRST_LAUNCH)
+        self.hud.show_starting(detail=LOADING)
         try:
             url, token = self._process.start()
         except OSError as e:
@@ -187,20 +190,19 @@ class SkyfallApp:
         client.start()
 
     def _engine_stopped(self, why: str) -> None:
-        self.ready = self.running = False
+        self.ready = self.running = self.paused = self._hearing = False
         self._pending_approval = None
         self._aborted.set()  # whatever is being typed or dragged right now
         self._engine = None
         self.overlay.clear()
         self._process.stop(wait=2)
-        self._needs_user("The engine stopped", f"{self._problem or why}\nLog: {self._process.log}", self._start_engine)
+        self._retry = self._start_engine
+        self.hud.show_problem("The engine stopped", self._problem or why)
 
     def _lost_access(self, reason: str) -> None:
         self.abort(reason="screen sharing was ended")
         self.ready = False
-        self.hud.reveal()
-        self.hud.set_activity("problem")
-        self.hud.set_status("Skyfall can no longer see the screen", reason)
+        self.hud.show_problem("Skyfall can no longer see the screen", reason, can_retry=False)
 
     def quit(self) -> None:
         QApplication.quit()
@@ -236,12 +238,14 @@ class SkyfallApp:
             return item
 
         add("Show Skyfall", self.show)
-        add("Stop Current Task", self.abort)
+        stop = add("Stop Current Task", self.abort)
         add("Start a New Conversation", self._forget)
+        clear = add("Clear Recent Tasks", lambda: self.hud.forget_recents())
         menu.addSeparator()
         group = QActionGroup(menu)
-        for key, title in MODES.items():
-            item = add(title, lambda key=key: self._choose_mode(key))
+        self._mode_items = {}
+        for key, (title, _) in MODES.items():
+            item = self._mode_items[key] = add(title, lambda key=key: self._choose_mode(key))
             item.setCheckable(True)
             item.setChecked(key == self.mode)
             group.addAction(item)
@@ -251,14 +255,33 @@ class SkyfallApp:
         self._speak_item.setChecked(self._speak_answers)
         menu.addSeparator()
         add("Quit Skyfall", self.quit)
+
+        def about_to_show() -> None:
+            stop.setEnabled(self.running)
+            clear.setEnabled(bool(self.hud.recents))
+
+        menu.aboutToShow.connect(about_to_show)
         return menu
 
     def show(self) -> None:
         """Bring the window back, from the tray or by opening Skyfall again."""
-        if self.running:
+        if self.running and not self.paused:
             self.hud.reveal()
         else:
-            self.hud.focus_input()
+            self._take_keyboard()
+
+    def _take_keyboard(self) -> None:
+        self.desktop.before_taking_the_keyboard()
+        self.hud.focus_input()
+
+    def _shortcut_pressed(self) -> None:
+        """Open Skyfall ready to type in, or put it away if it is already open."""
+        if self.running and not self.paused:
+            self.hud.reveal() if self.hud.tucked or not self.hud.isVisible() else self.hud.tuck(True)
+        elif self.hud.isVisible() and self.hud.isActiveWindow() and not self.hud.tucked:
+            self.hud.tuck(True)
+        else:
+            self._take_keyboard()
 
     def _window_closed(self) -> None:
         if self._tray.isVisible():
@@ -269,6 +292,8 @@ class SkyfallApp:
     def _choose_mode(self, mode: str) -> None:
         self.mode = mode
         self._settings.setValue("mode", mode)
+        self._mode_items[mode].setChecked(True)
+        self.hud.set_mode(mode)
 
     def _toggle_speak(self) -> None:
         self._speak_answers = not self._speak_answers
@@ -281,7 +306,7 @@ class SkyfallApp:
         """Skyfall reminds the model of the last few tasks and answers; this clears that."""
         self._send({"type": "forget"})
         if self.ready and not self.running:
-            self.hud.set_status("Ready", "Started a new conversation.")
+            self.hud.show_ready("Started a new conversation.")
 
     # -- keeping Skyfall's own windows out of the way
 
@@ -331,35 +356,30 @@ class SkyfallApp:
 
     # -- tasks
 
-    @property
-    def _idle_hint(self) -> str:
-        stop = self.desktop.stop_hint
-        if self._hands_free:
-            return "Listening. Just say what you want, or type it. Say “stop” to stop a task."
-        if self._voice_ready and self.desktop.talk_hint:
-            return f"Type a task, or {self.desktop.talk_hint} and speak. {stop}"
-        return f"Type a task and press Enter. {stop}"
-
-    def _hints_changed(self) -> None:
-        if self.ready and not self.running and self.hud.status.text() == "Ready":
-            self.hud.set_status("Ready", self._idle_hint)
+    def _keys_changed(self) -> None:
+        self.hud.set_keys(self.desktop.stop_keys, self.desktop.talk_keys)
+        keys = "+".join(self.desktop.open_keys)
+        self._tray.setToolTip(f"Skyfall ({keys})" if keys else "Skyfall")
 
     def _send(self, message: dict) -> None:
         if self._engine:
             self._engine.send(message)
 
-    def submit(self, text: str) -> bool:
-        """Start a task. False if Skyfall is not ready for one."""
-        if not self.ready or self.running:
-            return False
-        self.running = True
+    def submit(self, text: str) -> None:
+        """Start a task, or say how to go on with the one that is paused."""
+        if self.running:
+            if self.paused:
+                self.resume(text)
+            return
+        if not self.ready:
+            self.hud.queued = text  # it starts by itself once the model is loaded
+            self.hud.show_starting(self.hud.title, self.hud.detail)
+            return
+        self.running, self.paused = True, False
         self._aborted.clear()
-        self._stop_reason = None
-        self._steps, self._problem = [], ""
-        self.hud.set_mode("running")
+        self._stop_reason, self._problem = None, ""
         self.hud.release_focus()  # keystrokes must go to the user's app from here on
-        self.hud.set_status("Working on it", text)
-        self.hud.set_activity("thinking")
+        self.hud.begin_task(text)
         self.desktop.stop_speaking()
         task = {"type": "task", "text": text, "mode": self.mode}
 
@@ -375,7 +395,37 @@ class SkyfallApp:
                 self._send(task)
 
         QTimer.singleShot(FOCUS_RETURN_MS, lambda: self._eyes.submit(send))
-        return True
+
+    def pause(self) -> None:
+        """Hold the task, and give the user the field to say what to do differently."""
+        if not self.running or self.paused or self._aborted.is_set() or self._pending_approval is not None:
+            return
+        self.paused = True
+        self._send({"type": "pause", "on": True})
+        self.hud.show_paused()
+        # Not before whatever is being typed right now is finished, or the rest would land in the field.
+        self._hands.submit(lambda: self._window.post(lambda: self._take_keyboard() if self.paused else None))
+
+    def resume(self, instead: str = "") -> None:
+        """Go on with the task. `instead`: what to do differently from here."""
+        if not self.running or not self.paused:
+            return
+        self.paused = False
+        self.hud.release_focus()
+        if instead:
+            self.hud.add_step(instead, "said")
+        self._show_working()
+
+        def deliver() -> None:
+            if instead:
+                self._send({"type": "say", "text": instead})
+            self._send({"type": "pause", "on": False})
+
+        QTimer.singleShot(FOCUS_RETURN_MS, deliver)  # the user's app has the keyboard again by then
+
+    def _show_working(self) -> None:
+        self.hud.show_thinking()
+        self.hud.show_working()
 
     def _frontmost_app(self) -> str | None:
         try:
@@ -390,7 +440,13 @@ class SkyfallApp:
         self._aborted.set()
         self._stop_reason = reason
         self._send({"type": "abort"})
-        self.hud.set_status(f"{reason[0].upper()}{reason[1:]}. Stopping…" if reason else "Stopping…")
+        self._end_pause()
+        self.hud.show_stopping()
+
+    def _end_pause(self) -> None:
+        if self.paused:
+            self.paused = False
+            self.hud.release_focus()
 
     def _user_took_over(self) -> None:
         if self._pending_approval is None:
@@ -398,15 +454,10 @@ class SkyfallApp:
 
     def _answer_approval(self, granted: bool) -> None:
         if self._pending_approval is None:
-            if granted:  # the same button says "Try again" when something was missing
-                retry, self._retry = self._retry, lambda: None
-                retry()
             return
         request, self._pending_approval = self._pending_approval, None
         self.overlay.clear()
-        self.hud.set_approval_titles()
-        self.hud.set_activity("thinking")
-        self.hud.set_mode("running")
+        self._show_working()
         self._send({"type": "approval", "id": request, "granted": granted})
 
     # -- voice
@@ -416,10 +467,9 @@ class SkyfallApp:
         if not self._hands_free or self._pending_approval is not None or not self.ready or self.desktop.is_speaking():
             return
         self._hearing = True
-        self.hud.set_activity("listening")
         if self.running:
             self._send({"type": "listen", "on": True})  # pause the task
-        self.hud.set_status("Listening…")
+        self.hud.begin_listening()
 
     def _speech_so_far(self, pcm: bytes) -> None:
         if self._hearing and not self.running and self._engine:
@@ -428,7 +478,7 @@ class SkyfallApp:
     def _speech_ended(self, pcm: bytes) -> None:
         if self._hearing and self._engine:
             self._hearing = False
-            self.hud.set_activity("thinking" if self.running else "idle")
+            self.hud.begin_transcribing()
             self._engine.send_audio(pcm)
 
     def _speech_was_noise(self) -> None:
@@ -436,11 +486,13 @@ class SkyfallApp:
             self._hearing = False
             self._carry_on()
 
-    def _carry_on(self, idle_detail: str | None = None) -> None:
+    def _carry_on(self) -> None:
         """Nothing was said: back to how it was."""
         self._send({"type": "listen", "on": False})
-        self.hud.set_activity("thinking" if self.running else "idle")
-        self.hud.set_status("Working on it" if self.running else "Ready", "" if self.running else idle_detail or self._idle_hint)
+        self.hud.end_listening()
+
+    def _microphone_failed(self, why: str) -> None:
+        self.hud.note(f"Could not use the microphone. {why}")
 
     def _toggle_hands_free(self) -> None:
         if not self._voice_ready:
@@ -452,7 +504,7 @@ class SkyfallApp:
                 self._listener.start() if turn_on else self._listener.stop()
             except Exception as e:
                 message = str(e)
-                self._window.post(lambda: self.hud.set_status("Could not use the microphone", message))
+                self._window.post(lambda: self._microphone_failed(message))
                 return
             self._window.post(lambda: self._hands_free_changed(turn_on))
 
@@ -463,19 +515,21 @@ class SkyfallApp:
         self._settings.setValue("handsFree", on)
         self.hud.set_listening(on)
         if not on:
-            self._send({"type": "listen", "on": False})
-        if self.ready and not self.running:
-            self.hud.set_activity("idle")
-            self.hud.set_status("Ready", self._idle_hint)
+            self._carry_on()
 
     def _talk_began(self) -> None:
         if not self._voice_ready or not self.ready or self._pending_approval is not None or self._hands_free or self._talking:
             return
+        if self.running and self._aborted.is_set():
+            return
         self._talking, self._talk_started = True, time.monotonic()
         if self.running:
             self._send({"type": "listen", "on": True})  # pause the task
-        self.hud.set_activity("listening")
-        self.hud.set_status("Listening…", "Let go when you are done.")
+        else:
+            self._follow.start()  # the engine only follows along when nothing is running
+        self.desktop.stop_speaking()
+        self.hud.tuck(False)
+        self.hud.begin_listening()
 
         def work() -> None:
             try:
@@ -485,17 +539,24 @@ class SkyfallApp:
 
                 def failed() -> None:
                     self._talking = False
+                    self._follow.stop()
                     self._carry_on()
-                    self.hud.set_status("Could not use the microphone", message)
+                    self._microphone_failed(message)
 
                 self._window.post(failed)
 
         self._ears.submit(work)
 
+    def _said_so_far(self) -> None:
+        pcm = self._recorder.so_far() if self._recorder.recording else b""
+        if len(pcm) > 16_000 and self._engine:  # half a second
+            self._engine.send_audio(pcm, partial=True)
+
     def _talk_ended(self) -> None:
         if not self._talking:
             return
         self._talking = False
+        self._follow.stop()
         held = time.monotonic() - self._talk_started
 
         def work() -> None:
@@ -507,8 +568,7 @@ class SkyfallApp:
             if held < 0.35 or len(pcm) < 6_000 or not self._engine:
                 self._carry_on()  # a quick tap is not speech
                 return
-            self.hud.set_activity("thinking" if self.running else "idle")
-            self.hud.set_status("Transcribing…")
+            self.hud.begin_transcribing()
             self._engine.send_audio(pcm)
 
         self._ears.submit(work)
@@ -516,18 +576,22 @@ class SkyfallApp:
     def _heard(self, text: str, handled: str) -> None:
         # With the microphone always open, a stray word or a cough must not start a task.
         if self._hands_free and handled == "none" and len(text.split()) < 2:
-            if not self.running:
-                self.hud.set_status("Ready", self._idle_hint)
+            self.hud.end_listening()
             return
         if not text:
-            self.hud.set_status("Working on it" if self.running else "Ready", "I did not catch that.")
+            self.hud.end_listening()
+            self.hud.note("I did not catch that.")
         elif handled == "stop":
             self._aborted.set()
             self._stop_reason = "you said stop"
-            self.hud.set_status("Stopping…", f"Heard: {text}")
+            self._end_pause()
+            self.hud.show_stopping()
         elif handled == "guidance":
-            self.hud.set_status("Working on it", f"Heard: {text}")
+            self._end_pause()
+            self.hud.add_step(text, "said")
+            self._show_working()
         else:
+            self.hud.end_listening()
             self.submit(text)  # nothing was running, so this is a new task
 
     # -- marks on the screen
@@ -567,6 +631,11 @@ class SkyfallApp:
     # -- messages from the engine
 
     def _handle(self, m: dict) -> None:
+        if self._pending_approval is not None and m.get("type") in ("observe", "action"):
+            # The engine stopped waiting for an answer and took it as a no.
+            self._pending_approval = None
+            self.overlay.clear()
+            self._show_working()
         handler = getattr(self, f"_on_{m.get('type')}", None)
         if handler:
             handler(m)
@@ -577,17 +646,18 @@ class SkyfallApp:
         if self._voice_ready and (problem := voice.available()):
             print(f"voice is off: {problem}", flush=True)
             self._voice_ready = False
-        self.hud.set_mode("idle")
-        self.hud.set_activity("idle")
         self.hud.set_listening(self._hands_free, available=self._voice_ready)
-        self.hud.set_status("Ready", self._idle_hint)
+        waiting, self.hud.queued = self.hud.queued, ""
+        self.hud.show_ready()
         # Come back the way the user left it.
         if self._voice_ready and not self._hands_free and self._settings.value("handsFree", False, type=bool):
             self._toggle_hands_free()
+        if waiting:
+            self.submit(waiting)
 
     def _on_observe(self, m: dict) -> None:
         if self.running and not self._hearing:
-            self.hud.set_activity("thinking")
+            self.hud.show_thinking()
         engine = self._engine
 
         def work() -> None:
@@ -628,9 +698,7 @@ class SkyfallApp:
 
     def _on_action(self, m: dict) -> None:
         action, description, engine = m["action"], m.get("description") or "Acting", self._engine
-        self.hud.set_status(description)
-        self.hud.set_activity("acting")
-        self._steps.append(description)
+        self.hud.add_step(description, action.get("kind") or "")
         reply = {"type": "result", "id": m["id"]}
         if action.get("kind") == "note":
             # Windows and Linux do not yet draw notes in clear space as the Mac app does: the
@@ -663,61 +731,65 @@ class SkyfallApp:
         self._pending_approval = m["id"]
         description, reason = m.get("description") or "", m.get("reason") or ""
         guide = reason == "guide"
-        self.hud.set_mode("approval")
-        self.hud.set_activity("waiting")
         if guide:  # Skyfall points, the user acts
-            self._steps.append(description)
-            self.hud.set_approval_titles("I did it", "Skip")
-            self.hud.set_status(f"Your turn: {description}", "Do this step yourself, then click “I did it”. Skyfall will not click or type.")
+            self.hud.add_step(description, (m.get("action") or {}).get("kind") or "")
+            self.hud.ask(description, "Do this step yourself. Skyfall will not click or type.", guide=True)
         else:
-            self.hud.set_approval_titles()
             why = reason if reason.startswith("you ") else f"the {reason or 'action may be hard to undo'}"
-            self.hud.set_status(f"Allow this? {description}", f"Asking because {why}.")
+            self.hud.ask(description, f"Asking because {why}.")
             QApplication.beep()
-        self.hud.reveal()  # an approval needs the user, even if they closed the window
         self._mark(m.get("action") or {}, description, seconds=None, arrow=guide)
 
     def _on_status(self, m: dict) -> None:
         if m.get("phase") == "loading":
-            self.hud.set_status("Loading the model…", f"{m.get('text') or ''}\n{FIRST_LAUNCH}".strip())
+            self.hud.show_starting(detail=LOADING)
 
     def _on_done(self, m: dict) -> None:
         self.running = False
+        self._end_pause()
         self._pending_approval = None
         self.overlay.clear()
-        self.hud.set_approval_titles()
-        self.hud.set_mode("idle")
+        if not self.ready:
+            return  # the reason is showing already
         outcome, answer, count = m.get("outcome") or "", m.get("answer") or "", m.get("steps") or 0
-        self.hud.set_activity("problem" if outcome == "error" else "idle")
-        steps, self._steps = self._steps, []
-        if m.get("instant"):
-            # A simple command that ran without the model: nothing to report beyond what it did.
-            self.hud.set_status("Done" if outcome == "done" else "Stopped", ", ".join(steps))
-            return
-        detail = f"{count} step{'' if count == 1 else 's'}"
-        if median := (m.get("step_latency") or {}).get("p50"):
-            detail += f", {median:.1f} s per step (median)"
+        summary = f"{count} step{'' if count == 1 else 's'}  ·  {self.hud.elapsed}" if count else ""
+        median = (m.get("step_latency") or {}).get("p50")
+        speed = f"{median:.1f} s per step (median)" if median else ""
         if outcome == "aborted":
-            self.hud.set_status(f"Stopped: {self._stop_reason}" if self._stop_reason else "Stopped", detail)
-            return
-        if self._speak_answers and outcome == "done" and answer:
-            self.desktop.speak(answer)
-        title = "Done" if outcome == "done" else "Could not finish"
-        answer = answer or self._problem
-        record = "**Steps**\n" + "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1)) if steps else ""
-        if text := "\n\n".join(part for part in (answer, record) if part):
-            self.hud.reveal()
-            self.hud.show_answer(text, title, detail)
+            why = f"{self._stop_reason[0].upper()}{self._stop_reason[1:]}." if self._stop_reason else ""
+            self.hud.finish("Stopped", detail=why, summary=summary, speed=speed, stopped=True)
+        elif m.get("instant"):
+            # A simple command that ran without the model: nothing to report beyond what it did.
+            self.hud.finish("Done", detail=", ".join(text for text, _ in self.hud.steps))
+        elif outcome == "error":
+            task, self._retry = self.hud.task, lambda: self.submit(task)
+            self.hud.show_problem("Something went wrong", answer or self._problem or "The task ended early.")
+            self._problem = ""
         else:
-            self.hud.set_status(title, detail)
+            done = outcome == "done"
+            if self._speak_answers and done and answer:
+                self.desktop.speak(answer)
+            self.hud.finish("Done" if done else "Could not finish", answer, summary=summary, speed=speed, stopped=not done)
+            self.hud.reveal()
 
     def _on_heard(self, m: dict) -> None:
         if not m.get("partial"):
             self._heard(m.get("text") or "", m.get("handled") or "none")
-        elif self._hearing and not self.running:
-            self.hud.set_status("Listening…", m.get("text") or "")
+        elif not self.running:
+            self.hud.hearing(m.get("text") or "")
 
     def _on_error(self, m: dict) -> None:
         self._problem = m.get("message") or ""
-        self.hud.set_activity("problem")
-        self.hud.set_status("Something went wrong", self._problem)
+        if self.hud.phase == "transcribing":
+            self.hud.end_listening()
+            self.hud.note(self._problem)
+        elif not self.running:  # during a task, the engine's "done" follows and shows this
+            self._retry = self._restart_engine
+            self.hud.show_problem("Something went wrong", self._problem)
+
+    def _restart_engine(self) -> None:
+        engine, self._engine, self.ready = self._engine, None, False
+        if engine:
+            engine.close()
+        self._process.stop(wait=2)
+        self._start_engine()
