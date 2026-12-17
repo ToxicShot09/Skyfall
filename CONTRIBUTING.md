@@ -21,7 +21,13 @@ scripts/test.sh          # installs what the tests need, then runs every test th
 
 None of the tests download a model or touch your mouse and keyboard. They take about a minute.
 
-The script needs bash. In PowerShell, run `uv run pytest` inside `engine`, then inside `desktop`.
+On Windows, run the equivalent from PowerShell:
+
+```powershell
+.\scripts\test.ps1
+```
+
+Both runners stop if a test suite fails.
 
 ## Run it from your copy
 
@@ -72,7 +78,7 @@ Good small changes to learn the code with:
 ## Making a change
 
 - **Add a test with it.** Tests live beside the code in `engine/tests/` and `desktop/tests/`. Many loop tests replay something a real run did wrong; if you fix a failure you saw, turn it into a test the same way.
-- **Run `scripts/test.sh` before you open a pull request.** The same tests run on macOS, Windows and Linux for every pull request. On your first one, a maintainer has to start them.
+- **Run `scripts/test.sh` (or `scripts/test.ps1` on Windows) before you open a pull request.** The same tests run on macOS, Windows and Linux for every pull request. On your first one, a maintainer has to start them.
 - **If you change the prompt, a tool description or the loop, run the task benchmark before and after** and put both results in the pull request. Small models react to wording in ways that are hard to predict, and a change that fixes one task often breaks another.
 - **Say what you could not test.** A change to the Windows app made on a Mac is welcome; say so, and someone with that system can try it.
 - **Keep pull requests small.** One change each. A fix and a refactor are two pull requests.
